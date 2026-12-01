@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/naja-go/gpflag/internal/codec"
+	"github.com/naja-go/codec"
 )
 
 // Value is the interface to the dynamic value stored in a flag.

@@ -9,7 +9,7 @@ import (
 	"reflect"
 	"strings"
 
-	"github.com/naja-go/gpflag/internal/codec"
+	"github.com/naja-go/codec"
 	"github.com/naja-go/gpflag/pkg/csv"
 )
 
