@@ -11,7 +11,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/naja-go/gpflag/internal/codec"
+	"github.com/naja-go/codec"
 )
 
 func TestParseIPv4Mask(t *testing.T) {

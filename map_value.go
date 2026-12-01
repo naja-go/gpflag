@@ -12,7 +12,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/naja-go/gpflag/internal/codec"
+	"github.com/naja-go/codec"
 	"github.com/naja-go/gpflag/pkg/csv"
 )
 
