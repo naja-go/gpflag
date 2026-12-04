@@ -137,10 +137,27 @@ fs.NewVar(&listen, "listen", ":8090", "address to listen on").
 
 ### Environment variables
 
-`BindEnv` names one or more environment variables. A variable that is set, even
-to the empty string, is parsed as the flag's argument would be. With several
-names the last one that is set wins, like the bindings themselves. Help output
-lists the variables: `(env APP_LISTEN)`.
+`BindEnv` names one or more environment variables. A variable that is set is
+parsed as the flag's argument would be. With several names the last one that is
+set wins, like the bindings themselves.
+
+A variable that is set to the empty string counts as **not set**, and `Parse`
+moves on to the next binding. That is deliberate, and it diverges from the
+command line: an empty argument on the command line is an explicit act, while
+an empty environment variable usually is not. Compose, Kubernetes and CI
+matrices produce one whenever a variable is unset by being passed empty, and
+`APP_DEBUG=` must not be a startup error for a bool, nor quietly wipe the
+default of a list or a map. Use `BindEnvAllowEmpty` for the command line
+behavior, where `""` sets a string flag to `""`, replaces a list or a map with
+an empty one, and fails to parse for a bool or a number:
+
+```go
+fs.NewVar(&tags, "tag", []string{"default"}, "tags").
+	BindEnvAllowEmpty("APP_TAGS")
+```
+
+Help output lists the variables, and the config keys, highest precedence first:
+`(config server.listen, env APP_LISTEN)`.
 
 ### Config values
 
@@ -149,6 +166,17 @@ the getter is any `func(key string) any` that returns nil when it has no value.
 ophio's `Get` method is one, and so is the `Get` of most config libraries. The
 value may be a string, a number or bool, a list, or a map with string keys, and
 it is read by the same rules as the flag's argument on the command line.
+
+A nil means no value, and covers every nil: a nil interface, a nil pointer, a
+nil slice and a nil map. A pointer that is not nil is dereferenced, so the
+getter may return a field of a decoded struct. A list or a map that is empty
+but not nil is a value, and replaces the flag's default. `Parse` moves on to
+the next binding when a getter has no value.
+
+A getter must not call `Parse` or `Set`: it runs inside `Parse`, and both report
+an error instead of recursing. A getter also cannot rely on another flag that
+has a config binding, because those are still being resolved when it runs and it
+sees their defaults.
 
 `Parse` calls the getter, not `BindConfig`, so the config only has to be loaded
 by the time `Parse` runs.
@@ -181,6 +209,17 @@ fs.NewVar(&listen, "listen", ":8090", "address to listen on").BindConfig(get, "s
 the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
 `SourceConfig`. Invalid values from bindings are all reported together, each
 as an `InvalidBoundValueError`.
+
+A value that is there but is not valid for the flag is an error, and `Parse`
+does not fall back to the binding behind it: a broken config file should not be
+swallowed because an environment variable happened to be set too.
+
+The error names the value only when it came from the environment, where it
+already was. A value from a config getter may be a path into a secret, so the
+error names its type and the cause instead.
+
+`ParseAll` leaves setting the flags to the function it takes, so it does not
+apply the bindings.
 
 ## Moving from spf13/pflag
 
