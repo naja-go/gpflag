@@ -477,7 +477,7 @@ func TestBindConfigGetterNotCalledForCommandLineFlags(t *testing.T) {
 func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "nope"})
 	get := mapGetter(map[string]any{
-		"workers": "many",
+		"workers": "s3cret",
 		"tags":    []any{[]any{"nested"}},
 		"limits":  map[int]string{1: "a"},
 		"other":   struct{}{},
@@ -500,10 +500,10 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	}
 	for _, want := range []string{
 		`invalid value "nope" for "--port" flag from environment variable GPTEST_PORT: `,
-		`invalid value "many" for "--workers" flag from config key workers: `,
-		`invalid value [[nested]] for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
-		`for "--limit" flag from config key limits: unsupported map with keys of type int`,
-		`for "--other" flag from config key other: unsupported value of type struct {}`,
+		`invalid value of type string for "--workers" flag from config key workers: `,
+		`invalid value of type []interface {} for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
+		`invalid value of type map[int]string for "--limit" flag from config key limits: unsupported map with keys of type int`,
+		`invalid value of type struct {} for "--other" flag from config key other: unsupported value of type struct {}`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not contain %q:\n%v", want, err)
@@ -511,6 +511,10 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	}
 
 	var bound *flag.InvalidBoundValueError
+	if strings.Contains(err.Error(), "s3cret") {
+		t.Errorf("a config value reached the error message:\n%v", err)
+	}
+
 	if !errors.As(err, &bound) {
 		t.Fatalf("expected an InvalidBoundValueError, got %T", err)
 	}
@@ -522,6 +526,37 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	// A value that fails to parse leaves the flag at its default.
 	if port != 8080 || portFlag.Source() != flag.SourceDefault || !reflect.DeepEqual(tags, []string{"default"}) {
 		t.Errorf("flags changed by invalid values: port=%d source=%v tags=%v", port, portFlag.Source(), tags)
+	}
+}
+
+// A config value may be a path into a secret, so the error names its type and
+// not the value, including through a cause that quotes the text.
+func TestBindInvalidConfigValueIsNotInTheError(t *testing.T) {
+	const secret = "/run/secrets/token"
+	fs := newBindSet(t, nil)
+	get := mapGetter(map[string]any{"port": secret, "since": secret})
+	var (
+		port  int
+		since time.Time
+	)
+	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+	fs.NewVar(&since, "since", time.Time{}, "").BindConfig(get, "since")
+
+	err := fs.Parse(nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if strings.Contains(err.Error(), secret) {
+		t.Errorf("the config value reached the error message:\n%v", err)
+	}
+	for _, want := range []string{
+		`invalid value of type string for "--port" flag from config key port: `,
+		`invalid value of type string for "--since" flag from config key since: `,
+		"<value>",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
 	}
 }
 

@@ -6,7 +6,12 @@
 
 package gpflag
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+
+	"github.com/naja-go/codec"
+)
 
 // notExistErrorMessageType specifies which flavor of "flag does not exist"
 // is printed by NotExistError. This allows the related errors to be grouped
@@ -144,16 +149,32 @@ type InvalidBoundValueError struct {
 }
 
 // Error implements error.
+//
+// The value is named only when it came from the environment, where it already
+// was. A value from a config getter may be a path into a secret, so its type is
+// named instead, and the cause is reported with the value taken out of it: the
+// error for a time or an address quotes the text it could not parse.
 func (e *InvalidBoundValueError) Error() string {
-	from := "config key " + e.key
+	flagName := "--" + e.flag.Name
 	if e.source == SourceEnv {
-		from = "environment variable " + e.key
+		return fmt.Sprintf("invalid value %s for %q flag from environment variable %s: %v",
+			formatBoundValue(e.value), flagName, e.key, e.cause)
 	}
-	value := fmt.Sprintf("%v", e.value)
-	if text, ok := e.value.(string); ok {
-		value = fmt.Sprintf("%q", text)
+	cause := e.cause.Error()
+	if text, ok := codec.Text(e.value); ok && text != "" {
+		cause = strings.ReplaceAll(cause, text, "<value>")
 	}
-	return fmt.Sprintf("invalid value %s for \"--%s\" flag from %s: %v", value, e.flag.Name, from, e.cause)
+	return fmt.Sprintf("invalid value of type %T for %q flag from config key %s: %s",
+		e.value, flagName, e.key, cause)
+}
+
+// formatBoundValue formats a value for an error message. A string is quoted,
+// and a pointer is never formatted, as that prints its address.
+func formatBoundValue(value any) string {
+	if text, ok := value.(string); ok {
+		return fmt.Sprintf("%q", text)
+	}
+	return fmt.Sprintf("%v", value)
 }
 
 // Unwrap implements errors.Unwrap.
