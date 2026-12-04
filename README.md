@@ -95,6 +95,52 @@ Retrieval uses a Go type assertion: `Get[int]` cannot retrieve a `uint16`, nor c
 it discard a named type. Bound variables and returned slices/maps have ordinary
 Go storage-sharing semantics. FlagSets are not safe for concurrent mutation.
 
+## Environment variables and config values
+
+A flag can take its value from somewhere other than the command line. Bind the
+sources on the `*Flag` that `NewVar` and `NewVarP` return:
+
+```go
+fs.NewVarP(&listen, "listen", "l", ":8090", "address to listen on").
+	BindEnv("APP_LISTEN").
+	BindConfig(config.Get, "server.listen")
+```
+
+`Parse` gives each flag that is not on the command line the value of its first
+binding that has one. The order of the `BindEnv` and `BindConfig` calls is the
+order of precedence: the flag above prefers the environment to the config, and
+swapping the two calls reverses that. The command line always wins.
+
+`BindEnv` names one or more environment variables. A variable that is set, even
+to the empty string, is parsed as the flag's argument would be. Help output
+lists the variables: `(env APP_LISTEN)`.
+
+`BindConfig` takes a getter and a key. `gpflag` reads no config files itself:
+the getter is any `func(key string) any` that returns nil when it has no value,
+such as the `Get` method of a config library. The value may be a string, a
+number or bool, a list, or a map with string keys.
+
+The getter is called by `Parse`, so the config can be loaded after the flags
+are defined. `Parse` resolves every flag without a `BindConfig` first, which
+lets a getter load its file on first use from a flag such as `--config-dir`:
+
+```go
+var once sync.Once
+get := func(key string) any {
+	once.Do(func() { config = load(configDir) })
+	return config.Get(key)
+}
+
+fs.NewVar(&configDir, "config-dir", ".app", "config directory").BindEnv("APP_CONFIG_DIR")
+fs.NewVar(&listen, "listen", ":8090", "address to listen on").BindConfig(get, "server.listen")
+```
+
+`Changed` still reports only the command line. `flag.Source()` reports where
+the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
+`SourceConfig`. Invalid values from bindings are all reported together, each
+as an `InvalidBoundValueError`. Tests can supply an environment with
+`fs.SetLookupEnv`.
+
 ## Moving from spf13/pflag
 
 | `spf13/pflag` | `gpflag` |

@@ -1,0 +1,405 @@
+// Copyright 2026 The naja-go Authors. All rights reserved.
+// Use of this source code is governed by a BSD-style
+// license that can be found in the LICENSE file.
+
+package gpflag_test
+
+import (
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	flag "github.com/naja-go/gpflag"
+	"github.com/naja-go/gpflag/pkg/types"
+)
+
+// newBindSet returns a FlagSet whose environment is env.
+func newBindSet(env map[string]string) *flag.FlagSet {
+	fs := flag.NewFlagSet("bind", flag.ContinueOnError)
+	fs.SetLookupEnv(func(name string) (string, bool) {
+		value, ok := env[name]
+		return value, ok
+	})
+	return fs
+}
+
+// mapGetter returns a config getter backed by a map; missing keys are nil.
+func mapGetter(config map[string]any) func(string) any {
+	return func(key string) any { return config[key] }
+}
+
+func TestBindPrecedence(t *testing.T) {
+	tests := map[string]struct {
+		args        []string
+		env         map[string]string
+		config      map[string]any
+		configFirst bool
+		want        string
+		source      flag.Source
+	}{
+		"default":                 {want: ":8090", source: flag.SourceDefault},
+		"config":                  {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
+		"env":                     {env: map[string]string{"APP_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
+		"env bound first wins":    {env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
+		"config bound first wins": {env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configFirst: true, want: ":1", source: flag.SourceConfig},
+		"falls through to second": {env: map[string]string{"APP_LISTEN": ":2"}, configFirst: true, want: ":2", source: flag.SourceEnv},
+		"command line wins":       {args: []string{"--listen", ":3"}, env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
+		"empty env is a value":    {env: map[string]string{"APP_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: "", source: flag.SourceEnv},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(tt.env)
+			var listen string
+			f := fs.NewVar(&listen, "listen", ":8090", "address to listen on")
+			if tt.configFirst {
+				f.BindConfig(mapGetter(tt.config), "listen").BindEnv("APP_LISTEN")
+			} else {
+				f.BindEnv("APP_LISTEN").BindConfig(mapGetter(tt.config), "listen")
+			}
+
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			if listen != tt.want {
+				t.Errorf("got %q, want %q", listen, tt.want)
+			}
+			if got := f.Source(); got != tt.source {
+				t.Errorf("got source %v, want %v", got, tt.source)
+			}
+			if wantChanged := tt.source == flag.SourceFlag; f.Changed != wantChanged {
+				t.Errorf("got Changed %v, want %v", f.Changed, wantChanged)
+			}
+		})
+	}
+}
+
+func TestBindEnvFirstSetNameWins(t *testing.T) {
+	fs := newBindSet(map[string]string{"NEW_PORT": "2", "OLD_PORT": "1"})
+	port := new(int)
+	fs.NewVar(port, "port", 8080, "listen port").BindEnv("MISSING_PORT", "NEW_PORT", "OLD_PORT")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if *port != 2 {
+		t.Errorf("got %d, want 2", *port)
+	}
+}
+
+func TestBindEnvUsesProcessEnvironmentByDefault(t *testing.T) {
+	t.Setenv("GPFLAG_TEST_PORT", "9090")
+	fs := flag.NewFlagSet("bind", flag.ContinueOnError)
+	var port int
+	fs.NewVar(&port, "port", 8080, "listen port").BindEnv("GPFLAG_TEST_PORT")
+
+	if err := fs.Parse([]string{"arg"}); err != nil {
+		t.Fatal(err)
+	}
+	if port != 9090 {
+		t.Errorf("got %d, want 9090", port)
+	}
+}
+
+func TestBindEnvParsesLikeAnArgument(t *testing.T) {
+	fs := newBindSet(map[string]string{
+		"APP_TAGS":    `a,"b,c"`,
+		"APP_ARRAY":   "x,y",
+		"APP_VERBOSE": "true",
+		"APP_LIMITS":  "cpu=2,mem=4",
+		"APP_TIMEOUT": "90s",
+	})
+	var (
+		tags    []string
+		array   types.StringArray
+		verbose bool
+		limits  map[string]int
+		timeout time.Duration
+	)
+	fs.NewVar(&tags, "tag", []string{"default"}, "tags").BindEnv("APP_TAGS")
+	fs.NewVar(&array, "array", types.StringArray{"default"}, "array").BindEnv("APP_ARRAY")
+	fs.NewVar(&verbose, "verbose", false, "verbose").BindEnv("APP_VERBOSE")
+	fs.NewVar(&limits, "limit", map[string]int{"disk": 1}, "limits").BindEnv("APP_LIMITS")
+	fs.NewVar(&timeout, "timeout", time.Second, "timeout").BindEnv("APP_TIMEOUT")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"a", "b,c"}; !reflect.DeepEqual(tags, want) {
+		t.Errorf("tags: got %q, want %q", tags, want)
+	}
+	if want := (types.StringArray{"x,y"}); !reflect.DeepEqual(array, want) {
+		t.Errorf("array: got %q, want %q", array, want)
+	}
+	if !verbose {
+		t.Error("verbose: got false, want true")
+	}
+	if want := map[string]int{"cpu": 2, "mem": 4}; !reflect.DeepEqual(limits, want) {
+		t.Errorf("limits: got %v, want %v", limits, want)
+	}
+	if timeout != 90*time.Second {
+		t.Errorf("timeout: got %v, want 1m30s", timeout)
+	}
+}
+
+func TestBindConfigTypedValues(t *testing.T) {
+	// The values are of the types that config decoders produce.
+	get := mapGetter(map[string]any{
+		"port":      float64(1000000), // encoding/json numbers
+		"workers":   int64(4),
+		"ratio":     0.25,
+		"verbose":   true,
+		"timeout":   90 * time.Second,
+		"since":     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		"tags":      []any{"a", "b,c"},
+		"ports":     []any{float64(80), float64(443)},
+		"array":     []string{"x,y", "z"},
+		"csv":       "a,b",
+		"limits":    map[string]any{"cpu": float64(2), "mem": 4},
+		"labels":    map[string]string{"tier": "a,b", "env": "x=y"},
+		"one-label": map[string]any{"tier": "a,b"},
+	})
+	fs := newBindSet(nil)
+	var (
+		port     int
+		workers  uint8
+		ratio    float64
+		verbose  bool
+		timeout  time.Duration
+		since    time.Time
+		tags     []string
+		ports    []uint16
+		array    types.StringArray
+		csv      []string
+		limits   map[string]int
+		labels   map[string]string
+		oneLabel map[string]string
+	)
+	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+	fs.NewVar(&workers, "workers", uint8(1), "").BindConfig(get, "workers")
+	fs.NewVar(&ratio, "ratio", 1.0, "").BindConfig(get, "ratio")
+	fs.NewVar(&verbose, "verbose", false, "").BindConfig(get, "verbose")
+	fs.NewVar(&timeout, "timeout", time.Second, "").BindConfig(get, "timeout")
+	fs.NewVar(&since, "since", time.Time{}, "").BindConfig(get, "since")
+	fs.NewVar(&tags, "tag", []string{"default"}, "").BindConfig(get, "tags")
+	fs.NewVar(&ports, "ports", []uint16{8080}, "").BindConfig(get, "ports")
+	fs.NewVar(&array, "array", types.StringArray{"default"}, "").BindConfig(get, "array")
+	fs.NewVar(&csv, "csv", nil, "").BindConfig(get, "csv")
+	fs.NewVar(&limits, "limit", map[string]int{"disk": 1}, "").BindConfig(get, "limits")
+	fs.NewVar(&labels, "label", nil, "").BindConfig(get, "labels")
+	fs.NewVar(&oneLabel, "one-label", nil, "").BindConfig(get, "one-label")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+
+	check := func(name string, got, want any) {
+		t.Helper()
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %#v, want %#v", name, got, want)
+		}
+	}
+	check("port", port, 1000000)
+	check("workers", workers, uint8(4))
+	check("ratio", ratio, 0.25)
+	check("verbose", verbose, true)
+	check("timeout", timeout, 90*time.Second)
+	check("since", since, time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC))
+	check("tags", tags, []string{"a", "b,c"})
+	check("ports", ports, []uint16{80, 443})
+	check("array", array, types.StringArray{"x,y", "z"})
+	check("csv", csv, []string{"a", "b"})
+	check("limits", limits, map[string]int{"cpu": 2, "mem": 4})
+	check("labels", labels, map[string]string{"tier": "a,b", "env": "x=y"})
+	check("one-label", oneLabel, map[string]string{"tier": "a,b"})
+}
+
+func TestBindConfigNilMeansNoValue(t *testing.T) {
+	fs := newBindSet(nil)
+	var port int
+	f := fs.NewVar(&port, "port", 8080, "").BindConfig(mapGetter(nil), "port")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if port != 8080 || f.Source() != flag.SourceDefault {
+		t.Errorf("got %d from %v, want the default 8080", port, f.Source())
+	}
+}
+
+// A getter may load its config on first use from a flag that says where the
+// config is: flags without a config binding are resolved before any getter
+// runs, whatever order the flags were defined in.
+func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
+	tests := map[string]struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		"location from env":          {env: map[string]string{"APP_CONFIG_DIR": "/etc/app"}, want: "/etc/app"},
+		"location from command line": {args: []string{"--config-dir", "/opt/app"}, want: "/opt/app"},
+		"location from default":      {want: ".app"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(tt.env)
+			var listen, configDir, loadedFrom string
+			loads := 0
+			get := func(key string) any {
+				if loads == 0 {
+					loadedFrom = configDir
+				}
+				loads++
+				return map[string]any{"listen": ":1"}[key]
+			}
+			// The flag that reads config is defined before the one it depends on.
+			fs.NewVar(&listen, "listen", ":8090", "").BindConfig(get, "listen")
+			fs.NewVar(&configDir, "config-dir", ".app", "").BindEnv("APP_CONFIG_DIR")
+
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			if loadedFrom != tt.want {
+				t.Errorf("getter saw config dir %q, want %q", loadedFrom, tt.want)
+			}
+			if listen != ":1" {
+				t.Errorf("got listen %q, want :1", listen)
+			}
+		})
+	}
+}
+
+func TestBindConfigGetterNotCalledForCommandLineFlags(t *testing.T) {
+	fs := newBindSet(map[string]string{"APP_PORT": "1"})
+	calls := 0
+	get := func(string) any { calls++; return 2 }
+	var port, workers int
+	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+	fs.NewVar(&workers, "workers", 1, "").BindEnv("APP_PORT").BindConfig(get, "workers")
+
+	if err := fs.Parse([]string{"--port", "3"}); err != nil {
+		t.Fatal(err)
+	}
+	if calls != 0 {
+		t.Errorf("getter called %d times, want 0", calls)
+	}
+}
+
+func TestBindInvalidValuesAreAllReported(t *testing.T) {
+	fs := newBindSet(map[string]string{"APP_PORT": "nope"})
+	get := mapGetter(map[string]any{
+		"workers": "many",
+		"tags":    []any{[]any{"nested"}},
+		"limits":  map[int]string{1: "a"},
+		"other":   struct{}{},
+	})
+	var (
+		port, workers int
+		tags          []string
+		limits        map[string]string
+		other         string
+	)
+	portFlag := fs.NewVar(&port, "port", 8080, "").BindEnv("APP_PORT")
+	fs.NewVar(&workers, "workers", 1, "").BindConfig(get, "workers")
+	fs.NewVar(&tags, "tag", []string{"default"}, "").BindConfig(get, "tags")
+	fs.NewVar(&limits, "limit", nil, "").BindConfig(get, "limits")
+	fs.NewVar(&other, "other", "", "").BindConfig(get, "other")
+
+	err := fs.Parse(nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	for _, want := range []string{
+		`invalid value "nope" for "--port" flag from environment variable APP_PORT: `,
+		`invalid value "many" for "--workers" flag from config key workers: `,
+		`invalid value [[nested]] for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
+		`for "--limit" flag from config key limits: unsupported map with keys of type int`,
+		`for "--other" flag from config key other: unsupported value of type struct {}`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+	}
+
+	var bound *flag.InvalidBoundValueError
+	if !errors.As(err, &bound) {
+		t.Fatalf("expected an InvalidBoundValueError, got %T", err)
+	}
+	if bound.GetFlag() != portFlag || bound.GetSource() != flag.SourceEnv || bound.GetKey() != "APP_PORT" || bound.GetValue() != "nope" {
+		t.Errorf("unexpected error details: flag=%q source=%v key=%q value=%v",
+			bound.GetFlag().Name, bound.GetSource(), bound.GetKey(), bound.GetValue())
+	}
+
+	// A value that fails to parse leaves the flag at its default.
+	if port != 8080 || portFlag.Source() != flag.SourceDefault || !reflect.DeepEqual(tags, []string{"default"}) {
+		t.Errorf("flags changed by invalid values: port=%d source=%v tags=%v", port, portFlag.Source(), tags)
+	}
+}
+
+func TestBindingsNotAppliedAfterAParseError(t *testing.T) {
+	fs := newBindSet(map[string]string{"APP_PORT": "1"})
+	var port int
+	fs.NewVar(&port, "port", 8080, "").BindEnv("APP_PORT")
+
+	if err := fs.Parse([]string{"--unknown"}); err == nil {
+		t.Fatal("expected an error")
+	}
+	if port != 8080 {
+		t.Errorf("got %d, want the default 8080", port)
+	}
+}
+
+func TestBindEnvInUsage(t *testing.T) {
+	fs := newBindSet(nil)
+	fs.New("plain", "", "no bindings")
+	var port int
+	var listen string
+	fs.NewVarP(&port, "port", "p", 8080, "listen port").BindEnv("APP_PORT", "PORT")
+	f := fs.NewVar(&listen, "listen", "", "address").BindEnv("APP_LISTEN").BindConfig(mapGetter(nil), "listen")
+	f.Deprecated = "use --port"
+
+	usage := fs.FlagUsages()
+	for _, want := range []string{
+		"  -p, --port int        listen port (default 8080) (env APP_PORT, PORT)\n",
+		"      --listen string   address (env APP_LISTEN) (DEPRECATED: use --port)\n",
+		"      --plain string    no bindings\n",
+	} {
+		if !strings.Contains(usage, want) {
+			t.Errorf("usage does not contain %q:\n%s", want, usage)
+		}
+	}
+}
+
+func TestBindPanics(t *testing.T) {
+	tests := map[string]func(f *flag.Flag){
+		"empty env name":    func(f *flag.Flag) { f.BindEnv("APP_PORT", "") },
+		"nil config getter": func(f *flag.Flag) { f.BindConfig(nil, "port") },
+		"empty config key":  func(f *flag.Flag) { f.BindConfig(mapGetter(nil), "") },
+	}
+	for name, bind := range tests {
+		t.Run(name, func(t *testing.T) {
+			defer func() {
+				if recover() == nil {
+					t.Error("expected a panic")
+				}
+			}()
+			var port int
+			bind(flag.NewFlagSet("bind", flag.ContinueOnError).NewVar(&port, "port", 8080, ""))
+		})
+	}
+}
+
+func TestSourceString(t *testing.T) {
+	for source, want := range map[flag.Source]string{
+		flag.SourceDefault: "default",
+		flag.SourceFlag:    "flag",
+		flag.SourceEnv:     "env",
+		flag.SourceConfig:  "config",
+		flag.Source(9):     "Undefined source(9)",
+	} {
+		if got := source.String(); got != want {
+			t.Errorf("got %q, want %q", got, want)
+		}
+	}
+}

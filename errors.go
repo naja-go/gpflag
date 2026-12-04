@@ -133,6 +133,56 @@ func (e *InvalidValueError) GetValue() string {
 	return e.value
 }
 
+// InvalidBoundValueError is the error returned when a value from a flag's
+// BindEnv or BindConfig binding is not valid for the flag.
+type InvalidBoundValueError struct {
+	flag   *Flag
+	source Source
+	key    string
+	value  any
+	cause  error
+}
+
+// Error implements error.
+func (e *InvalidBoundValueError) Error() string {
+	from := "config key " + e.key
+	if e.source == SourceEnv {
+		from = "environment variable " + e.key
+	}
+	value := fmt.Sprintf("%v", e.value)
+	if text, ok := e.value.(string); ok {
+		value = fmt.Sprintf("%q", text)
+	}
+	return fmt.Sprintf("invalid value %s for \"--%s\" flag from %s: %v", value, e.flag.Name, from, e.cause)
+}
+
+// Unwrap implements errors.Unwrap.
+func (e *InvalidBoundValueError) Unwrap() error {
+	return e.cause
+}
+
+// GetFlag returns the flag for which the error occurred.
+func (e *InvalidBoundValueError) GetFlag() *Flag {
+	return e.flag
+}
+
+// GetSource returns the kind of binding the value came from: SourceEnv or
+// SourceConfig.
+func (e *InvalidBoundValueError) GetSource() Source {
+	return e.source
+}
+
+// GetKey returns the environment variable name or config key that the value
+// was bound to.
+func (e *InvalidBoundValueError) GetKey() string {
+	return e.key
+}
+
+// GetValue returns the invalid value that was provided.
+func (e *InvalidBoundValueError) GetValue() any {
+	return e.value
+}
+
 // InvalidSyntaxError is the error returned when a bad flag name is passed on
 // the command line.
 type InvalidSyntaxError struct {
