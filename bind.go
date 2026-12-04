@@ -61,9 +61,11 @@ type binding struct {
 //		BindEnv("APP_LISTEN").
 //		BindConfig(config.Get, "server.listen")
 //
-// Parse tries a flag's bindings in the order they were made and uses the first
-// that has a value, so the order of the BindEnv and BindConfig calls is the
-// order of precedence. The command line always comes first.
+// The binding made last wins. Parse tries a flag's bindings from the last one
+// made to the first and uses the first of those that has a value, so the flag
+// above prefers the config to the environment. The same goes for the names of
+// one BindEnv call: the last name that is set wins. The command line always
+// comes before every binding.
 //
 // A variable counts as having a value when it is set, even to the empty
 // string. The text is parsed as the flag's argument would be. Help output
@@ -115,7 +117,8 @@ func (f *Flag) Source() Source {
 	return f.source
 }
 
-// envNames returns the environment variables bound to the flag, in order.
+// envNames returns the environment variables bound to the flag, in the order
+// they were bound.
 func (f *Flag) envNames() []string {
 	var names []string
 	for _, b := range f.bindings {
@@ -130,32 +133,20 @@ func (f *Flag) hasConfigBinding() bool {
 	return slices.ContainsFunc(f.bindings, func(b binding) bool { return b.source == SourceConfig })
 }
 
-// SetLookupEnv replaces the function that looks up the environment variables
-// bound with BindEnv, which is os.LookupEnv by default. Tests use it to supply
-// an environment without changing the process's own.
-func (f *FlagSet) SetLookupEnv(lookup func(name string) (value string, ok bool)) {
-	f.lookupEnv = lookup
-}
-
 // resolveBindings gives every flag that was not set on the command line the
-// value of its first binding that has one. It reports every invalid value,
-// not only the first.
+// value of the last binding made for it that has one. It reports every
+// invalid value, not only the first.
 //
 // Flags without a config binding are resolved first, so that a config getter
 // can rely on a flag that says where the configuration is.
 func (f *FlagSet) resolveBindings() error {
-	lookupEnv := f.lookupEnv
-	if lookupEnv == nil {
-		lookupEnv = os.LookupEnv
-	}
-
 	var errs []error
 	for _, withConfig := range []bool{false, true} {
 		for _, flag := range f.orderedFormal {
 			if flag.Changed || len(flag.bindings) == 0 || flag.hasConfigBinding() != withConfig {
 				continue
 			}
-			if err := flag.resolve(lookupEnv); err != nil {
+			if err := flag.resolve(); err != nil {
 				errs = append(errs, err)
 			}
 		}
@@ -163,13 +154,13 @@ func (f *FlagSet) resolveBindings() error {
 	return errors.Join(errs...)
 }
 
-// resolve sets the flag from its first binding that has a value.
-func (f *Flag) resolve(lookupEnv func(string) (string, bool)) error {
-	for _, b := range f.bindings {
+// resolve sets the flag from the last binding made for it that has a value.
+func (f *Flag) resolve() error {
+	for _, b := range slices.Backward(f.bindings) {
 		var value any
 		switch b.source {
 		case SourceEnv:
-			text, ok := lookupEnv(b.key)
+			text, ok := os.LookupEnv(b.key)
 			if !ok {
 				continue
 			}

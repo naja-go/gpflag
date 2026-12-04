@@ -127,7 +127,6 @@ type FlagSet struct {
 	output            io.Writer // nil means stderr; use Output() accessor
 	interspersed      bool      // allow interspersed option/non-option args
 	normalizeNameFunc func(f *FlagSet, name string) NormalizedName
-	lookupEnv         func(name string) (string, bool) // nil means os.LookupEnv
 
 	addedGoFlagSets []*goflag.FlagSet
 }
@@ -147,7 +146,7 @@ type Flag struct {
 	Annotations         map[string][]string // used by cobra.Command bash autocomple code
 
 	usageSyntax *string   // set by SetUsageSyntax. Nil falls back to the default text
-	bindings    []binding // set by BindEnv and BindConfig, in order of precedence
+	bindings    []binding // set by BindEnv and BindConfig; the last one made wins
 	source      Source    // the binding that Parse took the value from, if any
 }
 
@@ -1049,7 +1048,8 @@ func (f *FlagSet) parseArgs(args []string, fn parseFunc) (err error) {
 // The return value will be ErrHelp if -help was set but not defined.
 //
 // After the arguments, Parse gives each flag that was not among them the value
-// of its first binding that has one; see Flag.BindEnv and Flag.BindConfig.
+// of the last binding made for it that has one; see Flag.BindEnv and
+// Flag.BindConfig.
 func (f *FlagSet) Parse(arguments []string) error {
 	if f.addedGoFlagSets != nil {
 		for _, goFlagSet := range f.addedGoFlagSets {

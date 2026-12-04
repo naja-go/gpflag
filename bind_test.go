@@ -15,14 +15,14 @@ import (
 	"github.com/naja-go/gpflag/pkg/types"
 )
 
-// newBindSet returns a FlagSet whose environment is env.
-func newBindSet(env map[string]string) *flag.FlagSet {
-	fs := flag.NewFlagSet("bind", flag.ContinueOnError)
-	fs.SetLookupEnv(func(name string) (string, bool) {
-		value, ok := env[name]
-		return value, ok
-	})
-	return fs
+// newBindSet returns a FlagSet for a test whose environment holds env. The
+// variables are those of the process, set for as long as the test runs.
+func newBindSet(t *testing.T, env map[string]string) *flag.FlagSet {
+	t.Helper()
+	for name, value := range env {
+		t.Setenv(name, value)
+	}
+	return flag.NewFlagSet("bind", flag.ContinueOnError)
 }
 
 // mapGetter returns a config getter backed by a map; missing keys are nil.
@@ -32,31 +32,31 @@ func mapGetter(config map[string]any) func(string) any {
 
 func TestBindPrecedence(t *testing.T) {
 	tests := map[string]struct {
-		args        []string
-		env         map[string]string
-		config      map[string]any
-		configFirst bool
-		want        string
-		source      flag.Source
+		args       []string
+		env        map[string]string
+		config     map[string]any
+		configLast bool
+		want       string
+		source     flag.Source
 	}{
-		"default":                 {want: ":8090", source: flag.SourceDefault},
-		"config":                  {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
-		"env":                     {env: map[string]string{"APP_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
-		"env bound first wins":    {env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
-		"config bound first wins": {env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configFirst: true, want: ":1", source: flag.SourceConfig},
-		"falls through to second": {env: map[string]string{"APP_LISTEN": ":2"}, configFirst: true, want: ":2", source: flag.SourceEnv},
-		"command line wins":       {args: []string{"--listen", ":3"}, env: map[string]string{"APP_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
-		"empty env is a value":    {env: map[string]string{"APP_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: "", source: flag.SourceEnv},
+		"default":                {want: ":8090", source: flag.SourceDefault},
+		"config":                 {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
+		"env":                    {env: map[string]string{"GPTEST_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
+		"config bound last wins": {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":1", source: flag.SourceConfig},
+		"env bound last wins":    {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
+		"falls back to first":    {env: map[string]string{"GPTEST_LISTEN": ":2"}, configLast: true, want: ":2", source: flag.SourceEnv},
+		"command line wins":      {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
+		"empty env is a value":   {env: map[string]string{"GPTEST_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: "", source: flag.SourceEnv},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			fs := newBindSet(tt.env)
+			fs := newBindSet(t, tt.env)
 			var listen string
 			f := fs.NewVar(&listen, "listen", ":8090", "address to listen on")
-			if tt.configFirst {
-				f.BindConfig(mapGetter(tt.config), "listen").BindEnv("APP_LISTEN")
+			if tt.configLast {
+				f.BindEnv("GPTEST_LISTEN").BindConfig(mapGetter(tt.config), "listen")
 			} else {
-				f.BindEnv("APP_LISTEN").BindConfig(mapGetter(tt.config), "listen")
+				f.BindConfig(mapGetter(tt.config), "listen").BindEnv("GPTEST_LISTEN")
 			}
 
 			if err := fs.Parse(tt.args); err != nil {
@@ -75,10 +75,10 @@ func TestBindPrecedence(t *testing.T) {
 	}
 }
 
-func TestBindEnvFirstSetNameWins(t *testing.T) {
-	fs := newBindSet(map[string]string{"NEW_PORT": "2", "OLD_PORT": "1"})
+func TestBindEnvLastSetNameWins(t *testing.T) {
+	fs := newBindSet(t, map[string]string{"GPTEST_NEW_PORT": "2", "GPTEST_OLD_PORT": "1"})
 	port := new(int)
-	fs.NewVar(port, "port", 8080, "listen port").BindEnv("MISSING_PORT", "NEW_PORT", "OLD_PORT")
+	fs.NewVar(port, "port", 8080, "listen port").BindEnv("GPTEST_OLD_PORT", "GPTEST_NEW_PORT", "GPTEST_MISSING_PORT")
 
 	if err := fs.Parse(nil); err != nil {
 		t.Fatal(err)
@@ -103,12 +103,12 @@ func TestBindEnvUsesProcessEnvironmentByDefault(t *testing.T) {
 }
 
 func TestBindEnvParsesLikeAnArgument(t *testing.T) {
-	fs := newBindSet(map[string]string{
-		"APP_TAGS":    `a,"b,c"`,
-		"APP_ARRAY":   "x,y",
-		"APP_VERBOSE": "true",
-		"APP_LIMITS":  "cpu=2,mem=4",
-		"APP_TIMEOUT": "90s",
+	fs := newBindSet(t, map[string]string{
+		"GPTEST_TAGS":    `a,"b,c"`,
+		"GPTEST_ARRAY":   "x,y",
+		"GPTEST_VERBOSE": "true",
+		"GPTEST_LIMITS":  "cpu=2,mem=4",
+		"GPTEST_TIMEOUT": "90s",
 	})
 	var (
 		tags    []string
@@ -117,11 +117,11 @@ func TestBindEnvParsesLikeAnArgument(t *testing.T) {
 		limits  map[string]int
 		timeout time.Duration
 	)
-	fs.NewVar(&tags, "tag", []string{"default"}, "tags").BindEnv("APP_TAGS")
-	fs.NewVar(&array, "array", types.StringArray{"default"}, "array").BindEnv("APP_ARRAY")
-	fs.NewVar(&verbose, "verbose", false, "verbose").BindEnv("APP_VERBOSE")
-	fs.NewVar(&limits, "limit", map[string]int{"disk": 1}, "limits").BindEnv("APP_LIMITS")
-	fs.NewVar(&timeout, "timeout", time.Second, "timeout").BindEnv("APP_TIMEOUT")
+	fs.NewVar(&tags, "tag", []string{"default"}, "tags").BindEnv("GPTEST_TAGS")
+	fs.NewVar(&array, "array", types.StringArray{"default"}, "array").BindEnv("GPTEST_ARRAY")
+	fs.NewVar(&verbose, "verbose", false, "verbose").BindEnv("GPTEST_VERBOSE")
+	fs.NewVar(&limits, "limit", map[string]int{"disk": 1}, "limits").BindEnv("GPTEST_LIMITS")
+	fs.NewVar(&timeout, "timeout", time.Second, "timeout").BindEnv("GPTEST_TIMEOUT")
 
 	if err := fs.Parse(nil); err != nil {
 		t.Fatal(err)
@@ -160,7 +160,7 @@ func TestBindConfigTypedValues(t *testing.T) {
 		"labels":    map[string]string{"tier": "a,b", "env": "x=y"},
 		"one-label": map[string]any{"tier": "a,b"},
 	})
-	fs := newBindSet(nil)
+	fs := newBindSet(t, nil)
 	var (
 		port     int
 		workers  uint8
@@ -216,7 +216,7 @@ func TestBindConfigTypedValues(t *testing.T) {
 }
 
 func TestBindConfigNilMeansNoValue(t *testing.T) {
-	fs := newBindSet(nil)
+	fs := newBindSet(t, nil)
 	var port int
 	f := fs.NewVar(&port, "port", 8080, "").BindConfig(mapGetter(nil), "port")
 
@@ -237,13 +237,13 @@ func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
 		env  map[string]string
 		want string
 	}{
-		"location from env":          {env: map[string]string{"APP_CONFIG_DIR": "/etc/app"}, want: "/etc/app"},
+		"location from env":          {env: map[string]string{"GPTEST_CONFIG_DIR": "/etc/app"}, want: "/etc/app"},
 		"location from command line": {args: []string{"--config-dir", "/opt/app"}, want: "/opt/app"},
 		"location from default":      {want: ".app"},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			fs := newBindSet(tt.env)
+			fs := newBindSet(t, tt.env)
 			var listen, configDir, loadedFrom string
 			loads := 0
 			get := func(key string) any {
@@ -255,7 +255,7 @@ func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
 			}
 			// The flag that reads config is defined before the one it depends on.
 			fs.NewVar(&listen, "listen", ":8090", "").BindConfig(get, "listen")
-			fs.NewVar(&configDir, "config-dir", ".app", "").BindEnv("APP_CONFIG_DIR")
+			fs.NewVar(&configDir, "config-dir", ".app", "").BindEnv("GPTEST_CONFIG_DIR")
 
 			if err := fs.Parse(tt.args); err != nil {
 				t.Fatal(err)
@@ -271,12 +271,12 @@ func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
 }
 
 func TestBindConfigGetterNotCalledForCommandLineFlags(t *testing.T) {
-	fs := newBindSet(map[string]string{"APP_PORT": "1"})
+	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "1"})
 	calls := 0
 	get := func(string) any { calls++; return 2 }
 	var port, workers int
 	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
-	fs.NewVar(&workers, "workers", 1, "").BindEnv("APP_PORT").BindConfig(get, "workers")
+	fs.NewVar(&workers, "workers", 1, "").BindConfig(get, "workers").BindEnv("GPTEST_PORT")
 
 	if err := fs.Parse([]string{"--port", "3"}); err != nil {
 		t.Fatal(err)
@@ -287,7 +287,7 @@ func TestBindConfigGetterNotCalledForCommandLineFlags(t *testing.T) {
 }
 
 func TestBindInvalidValuesAreAllReported(t *testing.T) {
-	fs := newBindSet(map[string]string{"APP_PORT": "nope"})
+	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "nope"})
 	get := mapGetter(map[string]any{
 		"workers": "many",
 		"tags":    []any{[]any{"nested"}},
@@ -300,7 +300,7 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 		limits        map[string]string
 		other         string
 	)
-	portFlag := fs.NewVar(&port, "port", 8080, "").BindEnv("APP_PORT")
+	portFlag := fs.NewVar(&port, "port", 8080, "").BindEnv("GPTEST_PORT")
 	fs.NewVar(&workers, "workers", 1, "").BindConfig(get, "workers")
 	fs.NewVar(&tags, "tag", []string{"default"}, "").BindConfig(get, "tags")
 	fs.NewVar(&limits, "limit", nil, "").BindConfig(get, "limits")
@@ -311,7 +311,7 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 		t.Fatal("expected an error")
 	}
 	for _, want := range []string{
-		`invalid value "nope" for "--port" flag from environment variable APP_PORT: `,
+		`invalid value "nope" for "--port" flag from environment variable GPTEST_PORT: `,
 		`invalid value "many" for "--workers" flag from config key workers: `,
 		`invalid value [[nested]] for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
 		`for "--limit" flag from config key limits: unsupported map with keys of type int`,
@@ -326,7 +326,7 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	if !errors.As(err, &bound) {
 		t.Fatalf("expected an InvalidBoundValueError, got %T", err)
 	}
-	if bound.GetFlag() != portFlag || bound.GetSource() != flag.SourceEnv || bound.GetKey() != "APP_PORT" || bound.GetValue() != "nope" {
+	if bound.GetFlag() != portFlag || bound.GetSource() != flag.SourceEnv || bound.GetKey() != "GPTEST_PORT" || bound.GetValue() != "nope" {
 		t.Errorf("unexpected error details: flag=%q source=%v key=%q value=%v",
 			bound.GetFlag().Name, bound.GetSource(), bound.GetKey(), bound.GetValue())
 	}
@@ -338,9 +338,9 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 }
 
 func TestBindingsNotAppliedAfterAParseError(t *testing.T) {
-	fs := newBindSet(map[string]string{"APP_PORT": "1"})
+	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "1"})
 	var port int
-	fs.NewVar(&port, "port", 8080, "").BindEnv("APP_PORT")
+	fs.NewVar(&port, "port", 8080, "").BindEnv("GPTEST_PORT")
 
 	if err := fs.Parse([]string{"--unknown"}); err == nil {
 		t.Fatal("expected an error")
@@ -351,18 +351,18 @@ func TestBindingsNotAppliedAfterAParseError(t *testing.T) {
 }
 
 func TestBindEnvInUsage(t *testing.T) {
-	fs := newBindSet(nil)
+	fs := newBindSet(t, nil)
 	fs.New("plain", "", "no bindings")
 	var port int
 	var listen string
-	fs.NewVarP(&port, "port", "p", 8080, "listen port").BindEnv("APP_PORT", "PORT")
-	f := fs.NewVar(&listen, "listen", "", "address").BindEnv("APP_LISTEN").BindConfig(mapGetter(nil), "listen")
+	fs.NewVarP(&port, "port", "p", 8080, "listen port").BindEnv("GPTEST_PORT", "GPTEST_PORT_OLD")
+	f := fs.NewVar(&listen, "listen", "", "address").BindEnv("GPTEST_LISTEN").BindConfig(mapGetter(nil), "listen")
 	f.Deprecated = "use --port"
 
 	usage := fs.FlagUsages()
 	for _, want := range []string{
-		"  -p, --port int        listen port (default 8080) (env APP_PORT, PORT)\n",
-		"      --listen string   address (env APP_LISTEN) (DEPRECATED: use --port)\n",
+		"  -p, --port int        listen port (default 8080) (env GPTEST_PORT, GPTEST_PORT_OLD)\n",
+		"      --listen string   address (env GPTEST_LISTEN) (DEPRECATED: use --port)\n",
 		"      --plain string    no bindings\n",
 	} {
 		if !strings.Contains(usage, want) {
@@ -373,7 +373,7 @@ func TestBindEnvInUsage(t *testing.T) {
 
 func TestBindPanics(t *testing.T) {
 	tests := map[string]func(f *flag.Flag){
-		"empty env name":    func(f *flag.Flag) { f.BindEnv("APP_PORT", "") },
+		"empty env name":    func(f *flag.Flag) { f.BindEnv("GPTEST_PORT", "") },
 		"nil config getter": func(f *flag.Flag) { f.BindConfig(nil, "port") },
 		"empty config key":  func(f *flag.Flag) { f.BindConfig(mapGetter(nil), "") },
 	}
