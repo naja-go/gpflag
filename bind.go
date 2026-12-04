@@ -113,8 +113,15 @@ func (f *Flag) bindEnv(names []string, allowEmpty bool) *Flag {
 }
 
 // BindConfig makes the flag take its value from get(key) when it is not given
-// on the command line. A nil result means there is no value. It returns f; see
-// BindEnv for how the order of bindings sets their precedence.
+// on the command line. It returns f; see BindEnv for how the order of bindings
+// sets their precedence.
+//
+// A nil result means there is no value, and Parse moves on to the next
+// binding. That covers every nil: a nil interface, a nil pointer, a nil slice
+// and a nil map all mean the key is absent, which is what a getter backed by a
+// decoder returns. A pointer that is not nil is dereferenced, so a getter may
+// return a field of a decoded struct. A slice or map that is empty but not nil
+// is a value, and replaces the flag's default.
 //
 // get is called by Parse, not by BindConfig, so the configuration it reads
 // from may be loaded after the flags are defined. Parse sets every flag that
@@ -125,6 +132,9 @@ func (f *Flag) bindEnv(names []string, allowEmpty bool) *Flag {
 // a number, bool or other scalar, which is formatted and then parsed; a slice
 // or array, whose elements become the elements of a list flag; or a map with
 // string keys, whose entries become the entries of a map flag.
+//
+// A value that is present but is not valid for the flag is an error: Parse
+// reports it rather than looking at the next binding.
 //
 // BindConfig panics if get is nil or key is empty, as these are programmer
 // errors.
@@ -198,7 +208,7 @@ func (f *Flag) resolve() error {
 			}
 			value = text
 		case SourceConfig:
-			if value = b.get(b.key); value == nil {
+			if value, ok = deref(b.get(b.key)); !ok {
 				continue
 			}
 		}
@@ -210,6 +220,30 @@ func (f *Flag) resolve() error {
 		return nil
 	}
 	return nil
+}
+
+// deref returns a config getter's result with pointers followed, and reports
+// false when the result is no value at all: a nil interface, a nil pointer, a
+// nil slice or a nil map. A slice or map that is empty but not nil is a value,
+// and replaces the flag's default.
+func deref(value any) (any, bool) {
+	for {
+		v := reflect.ValueOf(value)
+		if !v.IsValid() {
+			return nil, false
+		}
+		switch v.Kind() {
+		case reflect.Pointer:
+			if v.IsNil() {
+				return nil, false
+			}
+			value = v.Elem().Interface()
+		case reflect.Slice, reflect.Map:
+			return value, !v.IsNil()
+		default:
+			return value, true
+		}
+	}
 }
 
 // setBound stores a bound value in the flag without marking it Changed, so

@@ -333,6 +333,92 @@ func TestBindConfigNilMeansNoValue(t *testing.T) {
 // A getter may load its config on first use from a flag that says where the
 // config is: flags without a config binding are resolved before any getter
 // runs, whatever order the flags were defined in.
+// A getter's typed nil is a nil: no default is cleared and no error names a
+// type the flag cannot take.
+func TestBindConfigNilIsNoValue(t *testing.T) {
+	nils := map[string]any{
+		"nil interface":          nil,
+		"typed nil slice":        []string(nil),
+		"typed nil any slice":    []any(nil),
+		"typed nil map":          map[string]int(nil),
+		"nil pointer":            (*int)(nil),
+		"nil pointer to pointer": (**int)(nil),
+		"nil pointer to slice":   (*[]string)(nil),
+	}
+	for name, nilValue := range nils {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(t, map[string]string{"GPTEST_AFTER": "5"})
+			get := func(string) any { return nilValue }
+			var (
+				port   int
+				tags   []string
+				limits map[string]int
+				after  int
+			)
+			portFlag := fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+			fs.NewVar(&tags, "tag", []string{"d"}, "").BindConfig(get, "tag")
+			fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindConfig(get, "limit")
+			// A nil value falls through to the binding before it.
+			fs.NewVar(&after, "after", 1, "").BindEnv("GPTEST_AFTER").BindConfig(get, "after")
+
+			if err := fs.Parse(nil); err != nil {
+				t.Fatalf("a nil value is not an error: %v", err)
+			}
+			if port != 8080 || portFlag.Source() != flag.SourceDefault {
+				t.Errorf("port: got %d from %v, want the default 8080", port, portFlag.Source())
+			}
+			if want := []string{"d"}; !reflect.DeepEqual(tags, want) {
+				t.Errorf("tag: got %#v, want %#v", tags, want)
+			}
+			if want := map[string]int{"a": 1}; !reflect.DeepEqual(limits, want) {
+				t.Errorf("limit: got %#v, want %#v", limits, want)
+			}
+			if after != 5 {
+				t.Errorf("after: got %d, want 5 from the environment", after)
+			}
+		})
+	}
+}
+
+// A pointer that is not nil is dereferenced; a value that is empty but not nil
+// is a value and replaces the default.
+func TestBindConfigDereferencesPointers(t *testing.T) {
+	number := 42
+	twice := &number
+	tags := []string{"x", "y"}
+	empty := []any{}
+	fs := newBindSet(t, nil)
+	var (
+		port    int
+		double  int
+		list    []string
+		cleared []string
+	)
+	get := mapGetter(map[string]any{
+		"port":    &number,
+		"double":  &twice,
+		"tags":    &tags,
+		"cleared": empty,
+	})
+	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+	fs.NewVar(&double, "double", 1, "").BindConfig(get, "double")
+	fs.NewVar(&list, "tag", []string{"d"}, "").BindConfig(get, "tags")
+	clearedFlag := fs.NewVar(&cleared, "cleared", []string{"d"}, "").BindConfig(get, "cleared")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if port != 42 || double != 42 {
+		t.Errorf("got port=%d double=%d, want 42 from the pointer and its pointer", port, double)
+	}
+	if want := []string{"x", "y"}; !reflect.DeepEqual(list, want) {
+		t.Errorf("tag: got %#v, want %#v", list, want)
+	}
+	if len(cleared) != 0 || clearedFlag.Source() != flag.SourceConfig {
+		t.Errorf("cleared: got %#v from %v, want an empty list from the config", cleared, clearedFlag.Source())
+	}
+}
+
 func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
 	tests := map[string]struct {
 		args []string
