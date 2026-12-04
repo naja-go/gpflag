@@ -229,6 +229,10 @@ error names its type and the cause instead.
 `ParseAll` leaves setting the flags to the function it takes, so it does not
 apply the bindings.
 
+ophio's providers decide from `Changed`, which stays false for a value a binding
+supplied, so until they consult `Source()` use gpflag bindings for leaf flags or
+ophio providers for layered config, not both for the same key.
+
 ## Moving from spf13/pflag
 
 | `spf13/pflag` | `gpflag` |
