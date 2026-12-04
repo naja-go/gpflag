@@ -135,6 +135,14 @@ fs.NewVar(&listen, "listen", ":8090", "address to listen on").
 	BindEnv("APP_LISTEN") // bound last, so it wins over the config file
 ```
 
+The order of the calls **is** the precedence: nothing gives the environment or
+the config file a rank of its own. A program that wants 12-factor layering
+states it by binding the config first and the environment last:
+
+```go
+f.BindConfig(config.Get, "server.listen").BindEnv("APP_LISTEN")
+```
+
 ### Environment variables
 
 `BindEnv` names one or more environment variables. A variable that is set is
