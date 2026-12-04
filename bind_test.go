@@ -39,14 +39,15 @@ func TestBindPrecedence(t *testing.T) {
 		want       string
 		source     flag.Source
 	}{
-		"default":                {want: ":8090", source: flag.SourceDefault},
-		"config":                 {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
-		"env":                    {env: map[string]string{"GPTEST_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
-		"config bound last wins": {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":1", source: flag.SourceConfig},
-		"env bound last wins":    {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
-		"falls back to first":    {env: map[string]string{"GPTEST_LISTEN": ":2"}, configLast: true, want: ":2", source: flag.SourceEnv},
-		"command line wins":      {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
-		"empty env is a value":   {env: map[string]string{"GPTEST_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: "", source: flag.SourceEnv},
+		"default":                     {want: ":8090", source: flag.SourceDefault},
+		"config":                      {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
+		"env":                         {env: map[string]string{"GPTEST_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
+		"config bound last wins":      {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":1", source: flag.SourceConfig},
+		"env bound last wins":         {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
+		"falls back to first":         {env: map[string]string{"GPTEST_LISTEN": ":2"}, configLast: true, want: ":2", source: flag.SourceEnv},
+		"command line wins":           {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
+		"empty env is unset":          {env: map[string]string{"GPTEST_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
+		"empty env keeps the default": {env: map[string]string{"GPTEST_LISTEN": ""}, want: ":8090", source: flag.SourceDefault},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -140,6 +141,107 @@ func TestBindEnvParsesLikeAnArgument(t *testing.T) {
 	}
 	if timeout != 90*time.Second {
 		t.Errorf("timeout: got %v, want 1m30s", timeout)
+	}
+}
+
+// An empty environment variable is not a value: every type keeps its default
+// instead of taking "", losing a list or map default, or failing to parse.
+func TestBindEnvEmptyIsNotAValue(t *testing.T) {
+	fs := newBindSet(t, map[string]string{
+		"GPTEST_VERBOSE": "",
+		"GPTEST_PORT":    "",
+		"GPTEST_LISTEN":  "",
+		"GPTEST_TAGS":    "",
+		"GPTEST_PORTS":   "",
+		"GPTEST_LIMITS":  "",
+	})
+	var (
+		verbose bool
+		port    int
+		listen  string
+		tags    []string
+		ports   []int
+		limits  map[string]int
+	)
+	flags := map[string]*flag.Flag{
+		"verbose": fs.NewVar(&verbose, "verbose", true, "").BindEnv("GPTEST_VERBOSE"),
+		"port":    fs.NewVar(&port, "port", 7, "").BindEnv("GPTEST_PORT"),
+		"listen":  fs.NewVar(&listen, "listen", "def", "").BindEnv("GPTEST_LISTEN"),
+		"tag":     fs.NewVar(&tags, "tag", []string{"d"}, "").BindEnv("GPTEST_TAGS"),
+		"ports":   fs.NewVar(&ports, "ports", []int{9}, "").BindEnv("GPTEST_PORTS"),
+		"limit":   fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindEnv("GPTEST_LIMITS"),
+	}
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	for name, tt := range map[string]struct{ got, want any }{
+		"verbose": {verbose, true},
+		"port":    {port, 7},
+		"listen":  {listen, "def"},
+		"tag":     {tags, []string{"d"}},
+		"ports":   {ports, []int{9}},
+		"limit":   {limits, map[string]int{"a": 1}},
+	} {
+		if !reflect.DeepEqual(tt.got, tt.want) {
+			t.Errorf("%s: got %#v, want the default %#v", name, tt.got, tt.want)
+		}
+		if got := flags[name].Source(); got != flag.SourceDefault {
+			t.Errorf("%s: got source %v, want %v", name, got, flag.SourceDefault)
+		}
+	}
+}
+
+// BindEnvAllowEmpty keeps the command line behavior: an empty value is a value.
+func TestBindEnvAllowEmpty(t *testing.T) {
+	fs := newBindSet(t, map[string]string{
+		"GPTEST_VERBOSE": "",
+		"GPTEST_PORT":    "",
+		"GPTEST_LISTEN":  "",
+		"GPTEST_TAGS":    "",
+		"GPTEST_PORTS":   "",
+		"GPTEST_LIMITS":  "",
+	})
+	var (
+		verbose bool
+		port    int
+		listen  string
+		tags    []string
+		ports   []int
+		limits  map[string]int
+	)
+	flags := map[string]*flag.Flag{
+		"verbose": fs.NewVar(&verbose, "verbose", true, "").BindEnvAllowEmpty("GPTEST_VERBOSE"),
+		"port":    fs.NewVar(&port, "port", 7, "").BindEnvAllowEmpty("GPTEST_PORT"),
+		"listen":  fs.NewVar(&listen, "listen", "def", "").BindEnvAllowEmpty("GPTEST_LISTEN"),
+		"tag":     fs.NewVar(&tags, "tag", []string{"d"}, "").BindEnvAllowEmpty("GPTEST_TAGS"),
+		"ports":   fs.NewVar(&ports, "ports", []int{9}, "").BindEnvAllowEmpty("GPTEST_PORTS"),
+		"limit":   fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindEnvAllowEmpty("GPTEST_LIMITS"),
+	}
+
+	err := fs.Parse(nil)
+	if err == nil {
+		t.Fatal("expected the bool and int flags to report an error")
+	}
+	for _, want := range []string{
+		`invalid value "" for "--verbose" flag from environment variable GPTEST_VERBOSE: `,
+		`invalid value "" for "--port" flag from environment variable GPTEST_PORT: `,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+	}
+
+	if !verbose || port != 7 {
+		t.Errorf("an empty value changed a default: verbose=%v port=%d", verbose, port)
+	}
+	if listen != "" || len(tags) != 0 || len(ports) != 0 || len(limits) != 0 {
+		t.Errorf("got listen=%q tags=%v ports=%v limits=%v, want empty values", listen, tags, ports, limits)
+	}
+	for _, name := range []string{"listen", "tag", "ports", "limit"} {
+		if got := flags[name].Source(); got != flag.SourceEnv {
+			t.Errorf("%s: got source %v, want %v", name, got, flag.SourceEnv)
+		}
 	}
 }
 

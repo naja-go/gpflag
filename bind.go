@@ -49,9 +49,10 @@ func (s Source) String() string {
 // binding is one place a flag looks for a value when it is not given on the
 // command line: an environment variable, or a key passed to a getter.
 type binding struct {
-	source Source
-	key    string
-	get    func(key string) any // SourceConfig only
+	source     Source
+	key        string
+	get        func(key string) any // SourceConfig only
+	allowEmpty bool                 // SourceEnv only
 }
 
 // BindEnv makes the flag take its value from the named environment variables
@@ -67,17 +68,46 @@ type binding struct {
 // one BindEnv call: the last name that is set wins. The command line always
 // comes before every binding.
 //
-// A variable counts as having a value when it is set, even to the empty
-// string. The text is parsed as the flag's argument would be. Help output
-// lists the variables after the flag's usage.
+// An environment variable that is set to the empty string counts as not set,
+// and Parse moves on to the next binding. That diverges from the command line
+// on purpose: an empty entry on the command line is an explicit act, while an
+// empty environment variable usually is not, and Compose, Kubernetes and CI
+// matrices produce one whenever a variable is unset by being passed empty. A
+// string flag keeps its default instead of taking "", a list or map keeps its
+// default instead of losing it, and a bool or a number does not fail to parse.
+// Use BindEnvAllowEmpty for the command line behavior.
+//
+// A value that is present but is not valid for the flag is an error: Parse
+// reports it rather than looking at the next binding.
+//
+// The text is parsed as the flag's argument would be. Help output lists the
+// variables after the flag's usage.
 //
 // BindEnv panics if a name is empty, as this is a programmer error.
 func (f *Flag) BindEnv(names ...string) *Flag {
+	return f.bindEnv(names, false)
+}
+
+// BindEnvAllowEmpty is BindEnv, except that an environment variable set to the
+// empty string is a value, as an empty argument on the command line is: it sets
+// a string flag to "", replaces a list or map with an empty one, and fails to
+// parse for a bool or a number. Use it when the deployment needs to clear a
+// value that has a non-empty default.
+//
+//	fs.NewVar(&tags, "tag", []string{"default"}, "tags").
+//		BindEnvAllowEmpty("APP_TAGS")
+//
+// BindEnvAllowEmpty panics if a name is empty, as this is a programmer error.
+func (f *Flag) BindEnvAllowEmpty(names ...string) *Flag {
+	return f.bindEnv(names, true)
+}
+
+func (f *Flag) bindEnv(names []string, allowEmpty bool) *Flag {
 	for _, name := range names {
 		if name == "" {
 			panic(fmt.Sprintf("gpflag: empty environment variable name bound to flag %q", f.Name))
 		}
-		f.bindings = append(f.bindings, binding{source: SourceEnv, key: name})
+		f.bindings = append(f.bindings, binding{source: SourceEnv, key: name, allowEmpty: allowEmpty})
 	}
 	return f
 }
@@ -158,10 +188,12 @@ func (f *FlagSet) resolveBindings() error {
 func (f *Flag) resolve() error {
 	for _, b := range slices.Backward(f.bindings) {
 		var value any
+		var ok bool
 		switch b.source {
 		case SourceEnv:
-			text, ok := os.LookupEnv(b.key)
-			if !ok {
+			var text string
+			text, ok = os.LookupEnv(b.key)
+			if !ok || (text == "" && !b.allowEmpty) {
 				continue
 			}
 			value = text
