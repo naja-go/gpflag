@@ -8,9 +8,7 @@ package gpflag
 
 import (
 	"fmt"
-	"strings"
-
-	"github.com/naja-go/codec"
+	"reflect"
 )
 
 // notExistErrorMessageType specifies which flavor of "flag does not exist"
@@ -150,31 +148,39 @@ type InvalidBoundValueError struct {
 
 // Error implements error.
 //
-// The value is named only when it came from the environment, where it already
-// was. A value from a config getter may be a path into a secret, so its type is
-// named instead, and the cause is reported with the value taken out of it: the
-// error for a time or an address quotes the text it could not parse.
+// The message names the value, the flag, the source and the key, and carries
+// the cause, so that a caller reading it can see where the bad value came from
+// and what it was.
 func (e *InvalidBoundValueError) Error() string {
 	flagName := "--" + e.flag.Name
 	if e.source == SourceEnv {
 		return fmt.Sprintf("invalid value %s for %q flag from environment variable %s: %v",
 			formatBoundValue(e.value), flagName, e.key, e.cause)
 	}
-	cause := e.cause.Error()
-	if text, ok := codec.Text(e.value); ok && text != "" {
-		cause = strings.ReplaceAll(cause, text, "<value>")
-	}
-	return fmt.Sprintf("invalid value of type %T for %q flag from config key %s: %s",
-		e.value, flagName, e.key, cause)
+	return fmt.Sprintf("invalid value %s for %q flag from config key %s: %v",
+		formatBoundValue(e.value), flagName, e.key, e.cause)
 }
 
 // formatBoundValue formats a value for an error message. A string is quoted,
-// and a pointer is never formatted, as that prints its address.
+// a pointer is followed to the value it points at, and a nil or a nil pointer
+// is named by its type, so the message never carries a heap address.
 func formatBoundValue(value any) string {
-	if text, ok := value.(string); ok {
-		return fmt.Sprintf("%q", text)
+	for {
+		v := reflect.ValueOf(value)
+		if !v.IsValid() {
+			return "<nil>"
+		}
+		if v.Kind() != reflect.Pointer {
+			if text, ok := value.(string); ok {
+				return fmt.Sprintf("%q", text)
+			}
+			return fmt.Sprintf("%v", value)
+		}
+		if v.IsNil() {
+			return fmt.Sprintf("%T", value)
+		}
+		value = v.Elem().Interface()
 	}
-	return fmt.Sprintf("%v", value)
 }
 
 // Unwrap implements errors.Unwrap.

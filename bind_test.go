@@ -500,10 +500,10 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	}
 	for _, want := range []string{
 		`invalid value "nope" for "--port" flag from environment variable GPTEST_PORT: `,
-		`invalid value of type string for "--workers" flag from config key workers: `,
-		`invalid value of type []interface {} for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
-		`invalid value of type map[int]string for "--limit" flag from config key limits: unsupported map with keys of type int`,
-		`invalid value of type struct {} for "--other" flag from config key other: unsupported value of type struct {}`,
+		`invalid value "s3cret" for "--workers" flag from config key workers: `,
+		`invalid value [[nested]] for "--tag" flag from config key tags: unsupported list element of type []interface {}`,
+		`invalid value map[1:a] for "--limit" flag from config key limits: unsupported map with keys of type int`,
+		`invalid value {} for "--other" flag from config key other: unsupported value of type struct {}`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not contain %q:\n%v", want, err)
@@ -511,10 +511,9 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	}
 
 	var bound *flag.InvalidBoundValueError
-	if strings.Contains(err.Error(), "s3cret") {
-		t.Errorf("a config value reached the error message:\n%v", err)
+	if strings.Contains(err.Error(), "0x") {
+		t.Errorf("an error carries a heap address:\n%v", err)
 	}
-
 	if !errors.As(err, &bound) {
 		t.Fatalf("expected an InvalidBoundValueError, got %T", err)
 	}
@@ -529,34 +528,59 @@ func TestBindInvalidValuesAreAllReported(t *testing.T) {
 	}
 }
 
-// A config value may be a path into a secret, so the error names its type and
-// not the value, including through a cause that quotes the text.
-func TestBindInvalidConfigValueIsNotInTheError(t *testing.T) {
-	const secret = "/run/secrets/token"
+// A config value is named in the error with its key, like an environment
+// value, and GetValue returns the value itself.
+func TestBindInvalidConfigValueIsNamed(t *testing.T) {
+	const bad = "/run/secrets/token"
 	fs := newBindSet(t, nil)
-	get := mapGetter(map[string]any{"port": secret, "since": secret})
+	get := mapGetter(map[string]any{"port": bad, "since": bad})
 	var (
 		port  int
 		since time.Time
 	)
-	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
+	portFlag := fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
 	fs.NewVar(&since, "since", time.Time{}, "").BindConfig(get, "since")
 
 	err := fs.Parse(nil)
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if strings.Contains(err.Error(), secret) {
-		t.Errorf("the config value reached the error message:\n%v", err)
-	}
 	for _, want := range []string{
-		`invalid value of type string for "--port" flag from config key port: `,
-		`invalid value of type string for "--since" flag from config key since: `,
-		"<value>",
+		`invalid value "/run/secrets/token" for "--port" flag from config key port: `,
+		`invalid value "/run/secrets/token" for "--since" flag from config key since: `,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not contain %q:\n%v", want, err)
 		}
+	}
+
+	var bound *flag.InvalidBoundValueError
+	if !errors.As(err, &bound) {
+		t.Fatalf("expected an InvalidBoundValueError, got %T", err)
+	}
+	if bound.GetFlag() != portFlag || bound.GetSource() != flag.SourceConfig || bound.GetKey() != "port" || bound.GetValue() != bad {
+		t.Errorf("unexpected error details: flag=%q source=%v key=%q value=%v",
+			bound.GetFlag().Name, bound.GetSource(), bound.GetKey(), bound.GetValue())
+	}
+}
+
+// A pointer from a getter is reported as the value it points at, never as a
+// heap address.
+func TestBindPointerValueIsNotAnAddress(t *testing.T) {
+	fs := newBindSet(t, nil)
+	bad := "abc"
+	var port int
+	fs.NewVar(&port, "port", 8080, "").BindConfig(mapGetter(map[string]any{"port": &bad}), "port")
+
+	err := fs.Parse(nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if want := `invalid value "abc" for "--port" flag from config key port: `; !strings.Contains(err.Error(), want) {
+		t.Errorf("error does not contain %q:\n%v", want, err)
+	}
+	if strings.Contains(err.Error(), "0x") {
+		t.Errorf("the error carries a heap address:\n%v", err)
 	}
 }
 

@@ -222,9 +222,16 @@ A value that is there but is not valid for the flag is an error, and `Parse`
 does not fall back to the binding behind it: a broken config file should not be
 swallowed because an environment variable happened to be set too.
 
-The error names the value only when it came from the environment, where it
-already was. A value from a config getter may be a path into a secret, so the
-error names its type and the cause instead.
+The error names the flag, where the value came from and what it was, and carries
+the cause, so the message is actionable on its own:
+
+```
+invalid value "abc" for "--port" flag from environment variable APP_PORT: must be an integer
+invalid value "abc" for "--port" flag from config key server.port: must be an integer
+```
+
+A value from a getter can be a pointer; `InvalidBoundValueError` reports the
+value it points at, never its address.
 
 `ParseAll` leaves setting the flags to the function it takes, so it does not
 apply the bindings.
