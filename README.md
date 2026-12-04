@@ -93,7 +93,155 @@ value, err := fs.TryGet[int]("port")
 
 Retrieval uses a Go type assertion: `Get[int]` cannot retrieve a `uint16`, nor can
 it discard a named type. Bound variables and returned slices/maps have ordinary
-Go storage-sharing semantics. FlagSets are not safe for concurrent mutation.
+Go storage-sharing semantics. FlagSets are not safe for concurrent mutation:
+`Parse` and `Set` must not be called concurrently with each other or with a
+binding's getter, because the reentrancy guard (`FlagSet.resolving`) is a plain
+bool.
+
+## Environment variables and config values
+
+A flag can take its value from somewhere other than the command line. Bind the
+sources on the `*Flag` that `NewVar` and `NewVarP` return. With
+[ophio](https://github.com/naja-go/ophio) reading the config file:
+
+```go
+config := ophio.New(".")
+if err := config.Load(file.Provider("app.yaml"), yaml.Parser()); err != nil {
+	log.Fatal(err)
+}
+
+fs := gpflag.NewFlagSet("app", gpflag.ContinueOnError)
+
+var listen string
+fs.NewVarP(&listen, "listen", "l", ":8090", "address to listen on").
+	BindEnv("APP_LISTEN").
+	BindConfig(config.Get, "server.listen")
+
+if err := fs.Parse(os.Args[1:]); err != nil {
+	log.Fatal(err)
+}
+```
+
+`listen` is now `--listen` if it was given, or else `server.listen` from
+`app.yaml`, or else `$APP_LISTEN`, or else `:8090`.
+
+### Which source wins
+
+The command line always wins. After it, **the binding made last wins**: `Parse`
+gives a flag that is not on the command line the value of the last binding made
+for it that has a value. The flag above prefers the config file to the
+environment, and swapping the two calls makes it prefer the environment:
+
+```go
+fs.NewVar(&listen, "listen", ":8090", "address to listen on").
+	BindConfig(config.Get, "server.listen").
+	BindEnv("APP_LISTEN") // bound last, so it wins over the config file
+```
+
+The order of the calls **is** the precedence: nothing gives the environment or
+the config file a rank of its own. A program that wants 12-factor layering
+states it by binding the config first and the environment last:
+
+```go
+f.BindConfig(config.Get, "server.listen").BindEnv("APP_LISTEN")
+```
+
+### Environment variables
+
+`BindEnv` names one or more environment variables. A variable that is set is
+parsed as the flag's argument would be. With several names the last one that is
+set wins, like the bindings themselves.
+
+A variable that is set to the empty string counts as **not set**, and `Parse`
+moves on to the next binding. That is deliberate, and it diverges from the
+command line: an empty argument on the command line is an explicit act, while
+an empty environment variable usually is not. Compose, Kubernetes and CI
+matrices produce one whenever a variable is unset by being passed empty, and
+`APP_DEBUG=` must not be a startup error for a bool, nor quietly wipe the
+default of a list or a map. Use `BindEnvAllowEmpty` for the command line
+behavior, where `""` sets a string flag to `""`, replaces a list or a map with
+an empty one, and fails to parse for a bool or a number:
+
+```go
+fs.NewVar(&tags, "tag", []string{"default"}, "tags").
+	BindEnvAllowEmpty("APP_TAGS")
+```
+
+Help output lists the variables, and the config keys, highest precedence first:
+`(config server.listen, env APP_LISTEN)`.
+
+### Config values
+
+`BindConfig` takes a getter and a key. `gpflag` reads no config files itself:
+the getter is any `func(key string) any` that returns nil when it has no value.
+ophio's `Get` method is one, and so is the `Get` of most config libraries. The
+value may be a string, a number or bool, a list, or a map with string keys, and
+it is read by the same rules as the flag's argument on the command line.
+
+A nil means no value, and covers every nil: a nil interface, a nil pointer, a
+nil slice and a nil map. A pointer that is not nil is dereferenced, so the
+getter may return a field of a decoded struct. A list or a map that is empty
+but not nil is a value, and replaces the flag's default. `Parse` moves on to
+the next binding when a getter has no value.
+
+A getter must not call `Parse` or `Set`: it runs inside `Parse`, and both report
+an error instead of recursing. A getter also cannot rely on another flag that
+has a config binding, because those are still being resolved when it runs and it
+sees their defaults.
+
+`Parse` calls the getter, not `BindConfig`, so the config only has to be loaded
+by the time `Parse` runs.
+
+When the location of the config file is itself a flag, load the file the first
+time the getter is called. `Parse` sets every flag that has no `BindConfig`
+before it calls any getter, so `--config` already has its value by then:
+
+```go
+var configFile, listen string
+fs.NewVar(&configFile, "config", "app.yaml", "config file").BindEnv("APP_CONFIG")
+
+var config *ophio.Ophio
+get := func(key string) any {
+	if config == nil {
+		config = ophio.New(".")
+		if err := config.Load(file.Provider(configFile), yaml.Parser()); err != nil {
+			log.Fatal(err)
+		}
+	}
+	return config.Get(key)
+}
+
+fs.NewVar(&listen, "listen", ":8090", "address to listen on").BindConfig(get, "server.listen")
+```
+
+### Where a value came from
+
+`Changed` still reports only the command line. `flag.Source()` reports where
+the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
+`SourceConfig`. Invalid values from bindings are all reported together, each
+as an `InvalidBoundValueError`.
+
+A value that is there but is not valid for the flag is an error, and `Parse`
+does not fall back to the binding behind it: a broken config file should not be
+swallowed because an environment variable happened to be set too.
+
+The error names the flag, where the value came from and what it was, and carries
+the cause, so the message is actionable on its own:
+
+```
+invalid value "abc" for "--port" flag from environment variable APP_PORT: must be an integer
+invalid value "abc" for "--port" flag from config key server.port: must be an integer
+```
+
+A value from a getter can be a pointer; `InvalidBoundValueError` reports the
+value it points at, never its address.
+
+`ParseAll` leaves setting the flags to the function it takes, so it does not
+apply the bindings.
+
+ophio's providers decide from `Changed`, which stays false for a value a binding
+supplied, so until they consult `Source()` use gpflag bindings for leaf flags or
+ophio providers for layered config, not both for the same key.
 
 ## Moving from spf13/pflag
 
