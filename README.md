@@ -93,7 +93,10 @@ value, err := fs.TryGet[int]("port")
 
 Retrieval uses a Go type assertion: `Get[int]` cannot retrieve a `uint16`, nor can
 it discard a named type. Bound variables and returned slices/maps have ordinary
-Go storage-sharing semantics. FlagSets are not safe for concurrent mutation.
+Go storage-sharing semantics. FlagSets are not safe for concurrent mutation:
+`Parse` and `Set` must not be called concurrently with each other or with a
+binding's getter, because the reentrancy guard (`FlagSet.resolving`) is a plain
+bool.
 
 ## Environment variables and config values
 
