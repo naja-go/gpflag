@@ -129,6 +129,7 @@ type FlagSet struct {
 	normalizeNameFunc func(f *FlagSet, name string) NormalizedName
 
 	addedGoFlagSets []*goflag.FlagSet
+	resolving       bool // resolveBindings is calling a config getter
 }
 
 // A Flag represents the state of a flag.
@@ -370,6 +371,9 @@ func (f *FlagSet) MarkHidden(name string) error {
 
 // Set sets the value of the named flag.
 func (f *FlagSet) Set(name, value string) error {
+	if f.resolving {
+		return errGetterCallback
+	}
 	normalName := f.normalizeFlagName(name)
 	flag, ok := f.formal[normalName]
 	if !ok {
@@ -1051,6 +1055,9 @@ func (f *FlagSet) parseArgs(args []string, fn parseFunc) (err error) {
 // of the last binding made for it that has one; see Flag.BindEnv and
 // Flag.BindConfig.
 func (f *FlagSet) Parse(arguments []string) error {
+	if f.resolving {
+		return errGetterCallback
+	}
 	if f.addedGoFlagSets != nil {
 		for _, goFlagSet := range f.addedGoFlagSets {
 			_ = goFlagSet.Parse(nil)

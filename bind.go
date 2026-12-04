@@ -128,6 +128,11 @@ func (f *Flag) bindEnv(names []string, allowEmpty bool) *Flag {
 // has no BindConfig before it calls any get, so a get may load its
 // configuration on first use from a flag that holds the file's location.
 //
+// A getter must not call Parse or Set itself, and must not rely on another
+// flag that has a config binding: the bindings of such flags are still being
+// resolved when the getter runs, so it sees their defaults. Parse reports a
+// getter that calls back into the flag set instead of recursing.
+//
 // The value may be a string, which is parsed as the flag's argument would be;
 // a number, bool or other scalar, which is formatted and then parsed; a slice
 // or array, whose elements become the elements of a list flag; or a map with
@@ -173,6 +178,11 @@ func (f *Flag) hasConfigBinding() bool {
 	return slices.ContainsFunc(f.bindings, func(b binding) bool { return b.source == SourceConfig })
 }
 
+// errGetterCallback is returned when a config getter calls back into the flag
+// set. Bindings are resolved inside Parse, so a getter that parses or sets
+// flags has no defined result and would recurse without end.
+var errGetterCallback = errors.New("gpflag: Parse or Set called from a config getter")
+
 // resolveBindings gives every flag that was not set on the command line the
 // value of the last binding made for it that has one. It reports every
 // invalid value, not only the first.
@@ -180,6 +190,9 @@ func (f *Flag) hasConfigBinding() bool {
 // Flags without a config binding are resolved first, so that a config getter
 // can rely on a flag that says where the configuration is.
 func (f *FlagSet) resolveBindings() error {
+	f.resolving = true
+	defer func() { f.resolving = false }()
+
 	var errs []error
 	for _, withConfig := range []bool{false, true} {
 		for _, flag := range f.orderedFormal {

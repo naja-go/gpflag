@@ -594,6 +594,92 @@ func TestBindEnvInUsage(t *testing.T) {
 	}
 }
 
+// An invalid value in the binding that wins is an error: Parse does not fall
+// through to the binding behind it.
+func TestBindInvalidWinningBindingDoesNotFallThrough(t *testing.T) {
+	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "5"})
+	get := mapGetter(map[string]any{"port": "notanint"})
+	var port int
+	fs.NewVar(&port, "port", 8080, "").BindEnv("GPTEST_PORT").BindConfig(get, "port")
+
+	err := fs.Parse(nil)
+	if err == nil {
+		t.Fatal("expected an error")
+	}
+	if !strings.Contains(err.Error(), `from config key port: `) {
+		t.Errorf("error does not name the winning binding:\n%v", err)
+	}
+	if port != 8080 {
+		t.Errorf("got %d, want the default 8080", port)
+	}
+}
+
+// A getter runs inside Parse, so calling Parse or Set from one is reported
+// instead of recursing until the stack runs out.
+func TestBindConfigGetterMustNotCallBack(t *testing.T) {
+	tests := map[string]func(fs *flag.FlagSet) error{
+		"Parse": func(fs *flag.FlagSet) error { return fs.Parse(nil) },
+		"Set":   func(fs *flag.FlagSet) error { return fs.Set("port", "1") },
+	}
+	for name, callBack := range tests {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(t, nil)
+			var port int
+			var inner error
+			fs.NewVar(&port, "port", 8080, "").BindConfig(func(string) any {
+				inner = callBack(fs)
+				return 9000
+			}, "port")
+
+			if err := fs.Parse(nil); err != nil {
+				t.Fatalf("the getter's own call should not fail the parse: %v", err)
+			}
+			if inner == nil || !strings.Contains(inner.Error(), "from a config getter") {
+				t.Errorf("got %v, want an error about a config getter", inner)
+			}
+			if port != 9000 {
+				t.Errorf("got %d, want 9000", port)
+			}
+		})
+	}
+}
+
+// A getter sees the default of another flag that has a config binding, because
+// those are resolved after it, whatever order the flags were defined in.
+func TestBindConfigGetterSeesConfigFlagDefault(t *testing.T) {
+	fs := newBindSet(t, nil)
+	var listen, database string
+	seen := ""
+	getListen := func(string) any { seen = database; return nil }
+	fs.NewVar(&listen, "listen", "", "").BindConfig(getListen, "listen")
+	fs.NewVar(&database, "database", "db", "").BindConfig(func(string) any { return "from-config" }, "database")
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if seen != "db" {
+		t.Errorf("getter saw %q, want the default db", seen)
+	}
+	if database != "from-config" {
+		t.Errorf("got database %q, want from-config", database)
+	}
+}
+
+// ParseAll leaves setting the flags to its function, so it does not apply the
+// bindings.
+func TestParseAllLeavesBindingsUnapplied(t *testing.T) {
+	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "5"})
+	var port int
+	fs.NewVar(&port, "port", 8080, "").BindEnv("GPTEST_PORT")
+
+	if err := fs.ParseAll(nil, func(*flag.Flag, string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if port != 8080 {
+		t.Errorf("got %d, want the default 8080", port)
+	}
+}
+
 func TestBindPanics(t *testing.T) {
 	tests := map[string]func(f *flag.Flag){
 		"empty env name":    func(f *flag.Flag) { f.BindEnv("GPTEST_PORT", "") },
