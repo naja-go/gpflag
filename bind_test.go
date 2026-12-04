@@ -573,7 +573,8 @@ func TestBindingsNotAppliedAfterAParseError(t *testing.T) {
 	}
 }
 
-func TestBindEnvInUsage(t *testing.T) {
+// Help names every bound variable and config key, the one that wins first.
+func TestBindInUsage(t *testing.T) {
 	fs := newBindSet(t, nil)
 	fs.New("plain", "", "no bindings")
 	var port int
@@ -584,8 +585,8 @@ func TestBindEnvInUsage(t *testing.T) {
 
 	usage := fs.FlagUsages()
 	for _, want := range []string{
-		"  -p, --port int        listen port (default 8080) (env GPTEST_PORT, GPTEST_PORT_OLD)\n",
-		"      --listen string   address (env GPTEST_LISTEN) (DEPRECATED: use --port)\n",
+		"  -p, --port int        listen port (default 8080) (env GPTEST_PORT_OLD, env GPTEST_PORT)\n",
+		"      --listen string   address (config listen, env GPTEST_LISTEN) (DEPRECATED: use --port)\n",
 		"      --plain string    no bindings\n",
 	} {
 		if !strings.Contains(usage, want) {

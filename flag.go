@@ -663,8 +663,8 @@ func (f *FlagSet) FlagUsagesWrapped(cols int) string {
 				line += fmt.Sprintf(" (default %s)", flag.DefValue)
 			}
 		}
-		if names := flag.envNames(); len(names) != 0 {
-			line += fmt.Sprintf(" (env %s)", strings.Join(names, ", "))
+		if names := flag.bindingNames(); len(names) != 0 {
+			line += fmt.Sprintf(" (%s)", strings.Join(names, ", "))
 		}
 		if len(flag.Deprecated) != 0 {
 			line += fmt.Sprintf(" (DEPRECATED: %s)", flag.Deprecated)

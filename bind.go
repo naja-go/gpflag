@@ -162,14 +162,17 @@ func (f *Flag) Source() Source {
 	return f.source
 }
 
-// envNames returns the environment variables bound to the flag, in the order
-// they were bound.
-func (f *Flag) envNames() []string {
+// bindingNames returns the flag's environment variables and config keys for
+// help output, the one that wins first: the binding made last wins, so it is
+// named before the ones it takes precedence over.
+func (f *Flag) bindingNames() []string {
 	var names []string
-	for _, b := range f.bindings {
-		if b.source == SourceEnv {
-			names = append(names, b.key)
+	for _, b := range slices.Backward(f.bindings) {
+		if b.source == SourceConfig {
+			names = append(names, "config "+b.key)
+			continue
 		}
+		names = append(names, "env "+b.key)
 	}
 	return names
 }
