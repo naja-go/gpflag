@@ -147,7 +147,7 @@ type Flag struct {
 	Annotations         map[string][]string // used by cobra.Command bash autocomple code
 
 	usageSyntax *string   // set by SetUsageSyntax. Nil falls back to the default text
-	bindings    []binding // set by BindEnv and BindConfig; the last one made wins
+	bindings    []binding // set by BindEnv and BindConfig, highest precedence first
 	source      Source    // the binding that Parse took the value from, if any
 }
 
@@ -1052,7 +1052,7 @@ func (f *FlagSet) parseArgs(args []string, fn parseFunc) (err error) {
 // The return value will be ErrHelp if -help was set but not defined.
 //
 // After the arguments, Parse gives each flag that was not among them the value
-// of the last binding made for it that has one; see Flag.BindEnv and
+// of the first binding made for it that has one; see Flag.BindEnv and
 // Flag.BindConfig.
 func (f *FlagSet) Parse(arguments []string) error {
 	if f.resolving {

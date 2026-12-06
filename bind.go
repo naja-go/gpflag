@@ -49,71 +49,50 @@ func (s Source) String() string {
 // binding is one place a flag looks for a value when it is not given on the
 // command line: an environment variable, or a key passed to a getter.
 type binding struct {
-	source     Source
-	key        string
-	get        func(key string) any // SourceConfig only
-	allowEmpty bool                 // SourceEnv only
+	source Source
+	key    string
+	get    func(key string) any // SourceConfig only
 }
 
-// BindEnv makes the flag take its value from the named environment variables
-// when it is not given on the command line. It returns f, so that calls chain:
+// BindEnv makes the flag take its value from the named environment variable
+// when it is not given on the command line. It returns f, so that calls chain.
+// A flag with more than one place to look binds each of them in turn:
 //
 //	fs.NewVar(&listen, "listen", ":8090", "address to listen on").
 //		BindEnv("APP_LISTEN").
+//		BindEnv("APP_PORT_LISTEN").
 //		BindConfig(config.Get, "server.listen")
 //
-// The binding made last wins. Parse tries a flag's bindings from the last one
-// made to the first and uses the first of those that has a value, so the flag
-// above prefers the config to the environment. The same goes for the names of
-// one BindEnv call: the last name that is set wins. The command line always
-// comes before every binding.
+// The command line always comes first, then the bindings in the order they
+// were made, then the flag's default. Parse uses the first binding that has a
+// value, so the flag above reads $APP_LISTEN, then $APP_PORT_LISTEN, then
+// server.listen, and keeps :8090 when none of them has a value. The order of
+// the calls is the precedence, which makes a layered stack read top-down: the
+// 12-factor shape binds the environment before the config file.
 //
-// An environment variable that is set to the empty string counts as not set,
-// and Parse moves on to the next binding. That diverges from the command line
-// on purpose: an empty entry on the command line is an explicit act, while an
-// empty environment variable usually is not, and Compose, Kubernetes and CI
-// matrices produce one whenever a variable is unset by being passed empty. A
-// string flag keeps its default instead of taking "", a list or map keeps its
-// default instead of losing it, and a bool or a number does not fail to parse.
-// Use BindEnvAllowEmpty for the command line behavior.
+// An environment variable that is set to the empty string is a value, exactly
+// as --listen= is a value on the command line, and is parsed the same way: it
+// sets a string flag to "", replaces a list or a map with an empty one, and
+// fails to parse for a bool or a number. A variable that is not set at all is
+// what moves Parse on to the next binding.
 //
 // A value that is present but is not valid for the flag is an error: Parse
 // reports it rather than looking at the next binding.
 //
 // The text is parsed as the flag's argument would be. Help output lists the
-// variables after the flag's usage.
+// variables and config keys after the flag's usage, in precedence order.
 //
-// BindEnv panics if a name is empty, as this is a programmer error.
-func (f *Flag) BindEnv(names ...string) *Flag {
-	return f.bindEnv(names, false)
-}
-
-// BindEnvAllowEmpty is BindEnv, except that an environment variable set to the
-// empty string is a value, as an empty argument on the command line is: it sets
-// a string flag to "", replaces a list or map with an empty one, and fails to
-// parse for a bool or a number. Use it when the deployment needs to clear a
-// value that has a non-empty default.
-//
-//	fs.NewVar(&tags, "tag", []string{"default"}, "tags").
-//		BindEnvAllowEmpty("APP_TAGS")
-//
-// BindEnvAllowEmpty panics if a name is empty, as this is a programmer error.
-func (f *Flag) BindEnvAllowEmpty(names ...string) *Flag {
-	return f.bindEnv(names, true)
-}
-
-func (f *Flag) bindEnv(names []string, allowEmpty bool) *Flag {
-	for _, name := range names {
-		if name == "" {
-			panic(fmt.Sprintf("gpflag: empty environment variable name bound to flag %q", f.Name))
-		}
-		f.bindings = append(f.bindings, binding{source: SourceEnv, key: name, allowEmpty: allowEmpty})
+// BindEnv panics if name is empty, as this is a programmer error.
+func (f *Flag) BindEnv(name string) *Flag {
+	if name == "" {
+		panic(fmt.Sprintf("gpflag: empty environment variable name bound to flag %q", f.Name))
 	}
+	f.bindings = append(f.bindings, binding{source: SourceEnv, key: name})
 	return f
 }
 
 // BindConfig makes the flag take its value from get(key) when it is not given
-// on the command line. It returns f; see BindEnv for how the order of bindings
+// on the command line. It returns f; see BindEnv for how the order of the calls
 // sets their precedence.
 //
 // A nil result means there is no value, and Parse moves on to the next
@@ -163,11 +142,11 @@ func (f *Flag) Source() Source {
 }
 
 // bindingNames returns the flag's environment variables and config keys for
-// help output, the one that wins first: the binding made last wins, so it is
-// named before the ones it takes precedence over.
+// help output, the one that wins first. The bindings are already in precedence
+// order, so they are named in the order they were made.
 func (f *Flag) bindingNames() []string {
 	var names []string
-	for _, b := range slices.Backward(f.bindings) {
+	for _, b := range f.bindings {
 		if b.source == SourceConfig {
 			names = append(names, "config "+b.key)
 			continue
@@ -187,7 +166,7 @@ func (f *Flag) hasConfigBinding() bool {
 var errGetterCallback = errors.New("gpflag: Parse or Set called from a config getter")
 
 // resolveBindings gives every flag that was not set on the command line the
-// value of the last binding made for it that has one. It reports every
+// value of the first binding made for it that has one. It reports every
 // invalid value, not only the first.
 //
 // Flags without a config binding are resolved first, so that a config getter
@@ -210,19 +189,16 @@ func (f *FlagSet) resolveBindings() error {
 	return errors.Join(errs...)
 }
 
-// resolve sets the flag from the last binding made for it that has a value.
+// resolve sets the flag from the first binding made for it that has a value.
 func (f *Flag) resolve() error {
-	for _, b := range slices.Backward(f.bindings) {
+	for _, b := range f.bindings {
 		var value any
 		var ok bool
 		switch b.source {
 		case SourceEnv:
-			var text string
-			text, ok = os.LookupEnv(b.key)
-			if !ok || (text == "" && !b.allowEmpty) {
+			if value, ok = os.LookupEnv(b.key); !ok {
 				continue
 			}
-			value = text
 		case SourceConfig:
 			if value, ok = deref(b.get(b.key)); !ok {
 				continue

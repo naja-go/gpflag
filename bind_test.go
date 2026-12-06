@@ -39,15 +39,15 @@ func TestBindPrecedence(t *testing.T) {
 		want       string
 		source     flag.Source
 	}{
-		"default":                     {want: ":8090", source: flag.SourceDefault},
-		"config":                      {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
-		"env":                         {env: map[string]string{"GPTEST_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
-		"config bound last wins":      {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":1", source: flag.SourceConfig},
-		"env bound last wins":         {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
-		"falls back to first":         {env: map[string]string{"GPTEST_LISTEN": ":2"}, configLast: true, want: ":2", source: flag.SourceEnv},
-		"command line wins":           {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
-		"empty env is unset":          {env: map[string]string{"GPTEST_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
-		"empty env keeps the default": {env: map[string]string{"GPTEST_LISTEN": ""}, want: ":8090", source: flag.SourceDefault},
+		"default":                         {want: ":8090", source: flag.SourceDefault},
+		"config":                          {config: map[string]any{"listen": ":1"}, want: ":1", source: flag.SourceConfig},
+		"env":                             {env: map[string]string{"GPTEST_LISTEN": ":2"}, want: ":2", source: flag.SourceEnv},
+		"env bound first wins":            {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":2", source: flag.SourceEnv},
+		"config bound first wins":         {env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":1", source: flag.SourceConfig},
+		"command line wins":               {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, want: ":3", source: flag.SourceFlag},
+		"command line wins, config first": {args: []string{"--listen", ":3"}, env: map[string]string{"GPTEST_LISTEN": ":2"}, config: map[string]any{"listen": ":1"}, configLast: true, want: ":3", source: flag.SourceFlag},
+		"empty env is a value":            {env: map[string]string{"GPTEST_LISTEN": ""}, config: map[string]any{"listen": ":1"}, want: "", source: flag.SourceEnv},
+		"empty env beats the default":     {env: map[string]string{"GPTEST_LISTEN": ""}, want: "", source: flag.SourceEnv},
 	}
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -55,9 +55,9 @@ func TestBindPrecedence(t *testing.T) {
 			var listen string
 			f := fs.NewVar(&listen, "listen", ":8090", "address to listen on")
 			if tt.configLast {
-				f.BindEnv("GPTEST_LISTEN").BindConfig(mapGetter(tt.config), "listen")
-			} else {
 				f.BindConfig(mapGetter(tt.config), "listen").BindEnv("GPTEST_LISTEN")
+			} else {
+				f.BindEnv("GPTEST_LISTEN").BindConfig(mapGetter(tt.config), "listen")
 			}
 
 			if err := fs.Parse(tt.args); err != nil {
@@ -76,16 +76,145 @@ func TestBindPrecedence(t *testing.T) {
 	}
 }
 
-func TestBindEnvLastSetNameWins(t *testing.T) {
+// precedenceCase is one row of the first-bound-wins matrix: what the two bound
+// environment variables hold, what the config getter holds, what the command
+// line says, and the value and source that must come out of it.
+type precedenceCase[T any] struct {
+	env1, env2  string // "" leaves the variable unset
+	config      any
+	args        []string
+	configFirst bool // bind the config before the environment chain
+	want        T
+	source      flag.Source
+}
+
+// checkPrecedence runs the matrix for one flag type. Every row binds the first
+// environment variable, the second, and a config key in that order, or the
+// config key first; the flag's default is the value that survives none of them.
+func checkPrecedence[T any](t *testing.T, def T, cases map[string]precedenceCase[T]) {
+	t.Helper()
+	for name, tt := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := map[string]string{}
+			if tt.env1 != "" {
+				env["GPTEST_FIRST"] = tt.env1
+			}
+			if tt.env2 != "" {
+				env["GPTEST_SECOND"] = tt.env2
+			}
+			fs := newBindSet(t, env)
+			var got T
+			f := fs.NewVar(&got, "value", def, "a value")
+			if tt.configFirst {
+				f.BindConfig(mapGetter(map[string]any{"value": tt.config}), "value")
+				f.BindEnv("GPTEST_FIRST").BindEnv("GPTEST_SECOND")
+			} else {
+				f.BindEnv("GPTEST_FIRST").BindEnv("GPTEST_SECOND").BindConfig(mapGetter(map[string]any{"value": tt.config}), "value")
+			}
+
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("got %#v, want %#v", got, tt.want)
+			}
+			if f.Source() != tt.source {
+				t.Errorf("got source %v, want %v", f.Source(), tt.source)
+			}
+		})
+	}
+}
+
+// TestBindFirstBoundWins pins the chain across the command line, two
+// environment variables, a config key and the default, for every kind of flag.
+func TestBindFirstBoundWins(t *testing.T) {
+	t.Run("bool", func(t *testing.T) {
+		checkPrecedence(t, true, map[string]precedenceCase[bool]{
+			"default":                  {want: true, source: flag.SourceDefault},
+			"first env":                {env1: "false", env2: "true", config: true, want: false, source: flag.SourceEnv},
+			"first env, config first":  {env1: "false", env2: "true", config: true, configFirst: true, want: true, source: flag.SourceConfig},
+			"second env":               {env2: "true", config: false, want: true, source: flag.SourceEnv},
+			"second env, config first": {env2: "true", config: false, configFirst: true, want: false, source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=false"}, env1: "false", env2: "true", config: true, want: false, source: flag.SourceFlag},
+		})
+	})
+
+	t.Run("int", func(t *testing.T) {
+		checkPrecedence(t, 10, map[string]precedenceCase[int]{
+			"default":                  {want: 10, source: flag.SourceDefault},
+			"first env":                {env1: "11", env2: "12", config: 13, want: 11, source: flag.SourceEnv},
+			"first env, config first":  {env1: "11", env2: "12", config: 13, configFirst: true, want: 13, source: flag.SourceConfig},
+			"second env":               {env2: "12", config: 13, want: 12, source: flag.SourceEnv},
+			"second env, config first": {env2: "12", config: 13, configFirst: true, want: 13, source: flag.SourceConfig},
+			"config":                   {config: 13, want: 13, source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=14"}, env1: "11", env2: "12", config: 13, want: 14, source: flag.SourceFlag},
+		})
+	})
+
+	t.Run("string", func(t *testing.T) {
+		checkPrecedence(t, "default", map[string]precedenceCase[string]{
+			"default":                  {want: "default", source: flag.SourceDefault},
+			"first env":                {env1: "first", env2: "second", config: "config", want: "first", source: flag.SourceEnv},
+			"first env, config first":  {env1: "first", env2: "second", config: "config", configFirst: true, want: "config", source: flag.SourceConfig},
+			"second env":               {env2: "second", config: "config", want: "second", source: flag.SourceEnv},
+			"second env, config first": {env2: "second", config: "config", configFirst: true, want: "config", source: flag.SourceConfig},
+			"config":                   {config: "config", want: "config", source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=argv"}, env1: "first", env2: "second", config: "config", want: "argv", source: flag.SourceFlag},
+		})
+	})
+
+	t.Run("string slice", func(t *testing.T) {
+		checkPrecedence(t, []string{"default"}, map[string]precedenceCase[[]string]{
+			"default":                  {want: []string{"default"}, source: flag.SourceDefault},
+			"first env":                {env1: "first", env2: "second", config: []any{"config"}, want: []string{"first"}, source: flag.SourceEnv},
+			"first env, config first":  {env1: "first", env2: "second", config: []any{"config"}, configFirst: true, want: []string{"config"}, source: flag.SourceConfig},
+			"second env":               {env2: "second", config: []any{"config"}, want: []string{"second"}, source: flag.SourceEnv},
+			"second env, config first": {env2: "second", config: []any{"config"}, configFirst: true, want: []string{"config"}, source: flag.SourceConfig},
+			"config":                   {config: []any{"config"}, want: []string{"config"}, source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=argv"}, env1: "first", env2: "second", config: []any{"config"}, want: []string{"argv"}, source: flag.SourceFlag},
+		})
+	})
+
+	t.Run("int slice", func(t *testing.T) {
+		checkPrecedence(t, []int{10}, map[string]precedenceCase[[]int]{
+			"default":                  {want: []int{10}, source: flag.SourceDefault},
+			"first env":                {env1: "11", env2: "12", config: []any{13}, want: []int{11}, source: flag.SourceEnv},
+			"first env, config first":  {env1: "11", env2: "12", config: []any{13}, configFirst: true, want: []int{13}, source: flag.SourceConfig},
+			"second env":               {env2: "12", config: []any{13}, want: []int{12}, source: flag.SourceEnv},
+			"second env, config first": {env2: "12", config: []any{13}, configFirst: true, want: []int{13}, source: flag.SourceConfig},
+			"config":                   {config: []any{13}, want: []int{13}, source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=14"}, env1: "11", env2: "12", config: []any{13}, want: []int{14}, source: flag.SourceFlag},
+		})
+	})
+
+	t.Run("map", func(t *testing.T) {
+		checkPrecedence(t, map[string]int{"default": 1}, map[string]precedenceCase[map[string]int]{
+			"default":                  {want: map[string]int{"default": 1}, source: flag.SourceDefault},
+			"first env":                {env1: "first=2", env2: "second=3", config: map[string]any{"config": 4}, want: map[string]int{"first": 2}, source: flag.SourceEnv},
+			"first env, config first":  {env1: "first=2", env2: "second=3", config: map[string]any{"config": 4}, configFirst: true, want: map[string]int{"config": 4}, source: flag.SourceConfig},
+			"second env":               {env2: "second=3", config: map[string]any{"config": 4}, want: map[string]int{"second": 3}, source: flag.SourceEnv},
+			"second env, config first": {env2: "second=3", config: map[string]any{"config": 4}, configFirst: true, want: map[string]int{"config": 4}, source: flag.SourceConfig},
+			"config":                   {config: map[string]any{"config": 4}, want: map[string]int{"config": 4}, source: flag.SourceConfig},
+			"command line":             {args: []string{"--value=argv=5"}, env1: "first=2", env2: "second=3", config: map[string]any{"config": 4}, want: map[string]int{"argv": 5}, source: flag.SourceFlag},
+		})
+	})
+}
+
+// BindEnv binds one variable per call, and the calls are the precedence: the
+// first name bound that is set wins.
+func TestBindEnvBindsOneVariablePerCall(t *testing.T) {
 	fs := newBindSet(t, map[string]string{"GPTEST_NEW_PORT": "2", "GPTEST_OLD_PORT": "1"})
 	port := new(int)
-	fs.NewVar(port, "port", 8080, "listen port").BindEnv("GPTEST_OLD_PORT", "GPTEST_NEW_PORT", "GPTEST_MISSING_PORT")
+	fs.NewVar(port, "port", 8080, "listen port").
+		BindEnv("GPTEST_OLD_PORT").
+		BindEnv("GPTEST_NEW_PORT").
+		BindEnv("GPTEST_MISSING_PORT")
 
 	if err := fs.Parse(nil); err != nil {
 		t.Fatal(err)
 	}
-	if *port != 2 {
-		t.Errorf("got %d, want 2", *port)
+	if *port != 1 {
+		t.Errorf("got %d, want 1", *port)
 	}
 }
 
@@ -144,9 +273,9 @@ func TestBindEnvParsesLikeAnArgument(t *testing.T) {
 	}
 }
 
-// An empty environment variable is not a value: every type keeps its default
-// instead of taking "", losing a list or map default, or failing to parse.
-func TestBindEnvEmptyIsNotAValue(t *testing.T) {
+// An environment variable set to the empty string is a value, exactly as an
+// empty argument is on the command line, and is parsed the same way.
+func TestBindEnvEmptyIsAParsedValue(t *testing.T) {
 	fs := newBindSet(t, map[string]string{
 		"GPTEST_VERBOSE": "",
 		"GPTEST_PORT":    "",
@@ -172,68 +301,23 @@ func TestBindEnvEmptyIsNotAValue(t *testing.T) {
 		"limit":   fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindEnv("GPTEST_LIMITS"),
 	}
 
-	if err := fs.Parse(nil); err != nil {
-		t.Fatal(err)
-	}
-	for name, tt := range map[string]struct{ got, want any }{
-		"verbose": {verbose, true},
-		"port":    {port, 7},
-		"listen":  {listen, "def"},
-		"tag":     {tags, []string{"d"}},
-		"ports":   {ports, []int{9}},
-		"limit":   {limits, map[string]int{"a": 1}},
-	} {
-		if !reflect.DeepEqual(tt.got, tt.want) {
-			t.Errorf("%s: got %#v, want the default %#v", name, tt.got, tt.want)
-		}
-		if got := flags[name].Source(); got != flag.SourceDefault {
-			t.Errorf("%s: got source %v, want %v", name, got, flag.SourceDefault)
-		}
-	}
-}
-
-// BindEnvAllowEmpty keeps the command line behavior: an empty value is a value.
-func TestBindEnvAllowEmpty(t *testing.T) {
-	fs := newBindSet(t, map[string]string{
-		"GPTEST_VERBOSE": "",
-		"GPTEST_PORT":    "",
-		"GPTEST_LISTEN":  "",
-		"GPTEST_TAGS":    "",
-		"GPTEST_PORTS":   "",
-		"GPTEST_LIMITS":  "",
-	})
-	var (
-		verbose bool
-		port    int
-		listen  string
-		tags    []string
-		ports   []int
-		limits  map[string]int
-	)
-	flags := map[string]*flag.Flag{
-		"verbose": fs.NewVar(&verbose, "verbose", true, "").BindEnvAllowEmpty("GPTEST_VERBOSE"),
-		"port":    fs.NewVar(&port, "port", 7, "").BindEnvAllowEmpty("GPTEST_PORT"),
-		"listen":  fs.NewVar(&listen, "listen", "def", "").BindEnvAllowEmpty("GPTEST_LISTEN"),
-		"tag":     fs.NewVar(&tags, "tag", []string{"d"}, "").BindEnvAllowEmpty("GPTEST_TAGS"),
-		"ports":   fs.NewVar(&ports, "ports", []int{9}, "").BindEnvAllowEmpty("GPTEST_PORTS"),
-		"limit":   fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindEnvAllowEmpty("GPTEST_LIMITS"),
-	}
-
 	err := fs.Parse(nil)
 	if err == nil {
 		t.Fatal("expected the bool and int flags to report an error")
 	}
 	for _, want := range []string{
-		`invalid value "" for "--verbose" flag from environment variable GPTEST_VERBOSE: `,
-		`invalid value "" for "--port" flag from environment variable GPTEST_PORT: `,
+		`invalid value "" for "--verbose" flag from environment variable GPTEST_VERBOSE: must be true or false`,
+		`invalid value "" for "--port" flag from environment variable GPTEST_PORT: must be an integer`,
 	} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not contain %q:\n%v", want, err)
 		}
 	}
 
+	// A value that does not parse leaves the default in place; one that does
+	// parse replaces it, and an empty list or map value clears it.
 	if !verbose || port != 7 {
-		t.Errorf("an empty value changed a default: verbose=%v port=%d", verbose, port)
+		t.Errorf("an invalid empty value changed a default: verbose=%v port=%d", verbose, port)
 	}
 	if listen != "" || len(tags) != 0 || len(ports) != 0 || len(limits) != 0 {
 		t.Errorf("got listen=%q tags=%v ports=%v limits=%v, want empty values", listen, tags, ports, limits)
@@ -243,6 +327,51 @@ func TestBindEnvAllowEmpty(t *testing.T) {
 			t.Errorf("%s: got source %v, want %v", name, got, flag.SourceEnv)
 		}
 	}
+}
+
+// compareEmpty reads the same empty value from the environment and from the
+// command line: the two must come out the same, error or not.
+func compareEmpty[T any](t *testing.T, name string, def T, newVar func(fs *flag.FlagSet, dst *T) *flag.Flag, arg string) {
+	t.Run(name, func(t *testing.T) {
+		envSet := newBindSet(t, map[string]string{"GPTEST_EMPTY": ""})
+		var fromEnv T
+		newVar(envSet, &fromEnv).BindEnv("GPTEST_EMPTY")
+		envErr := envSet.Parse(nil)
+
+		argvSet := flag.NewFlagSet("bind", flag.ContinueOnError)
+		var fromArg T
+		newVar(argvSet, &fromArg)
+		argvErr := argvSet.Parse([]string{arg})
+
+		if (envErr == nil) != (argvErr == nil) {
+			t.Fatalf("environment error %v, command line error %v", envErr, argvErr)
+		}
+		if !reflect.DeepEqual(fromEnv, fromArg) {
+			t.Errorf("environment gave %#v, command line gave %#v", fromEnv, fromArg)
+		}
+	})
+}
+
+// An empty environment variable is parsed as an empty argument is.
+func TestBindEnvEmptyMatchesAnEmptyArgument(t *testing.T) {
+	compareEmpty(t, "bool", true, func(fs *flag.FlagSet, dst *bool) *flag.Flag {
+		return fs.NewVar(dst, "value", true, "")
+	}, "--value=")
+	compareEmpty(t, "int", 7, func(fs *flag.FlagSet, dst *int) *flag.Flag {
+		return fs.NewVar(dst, "value", 7, "")
+	}, "--value=")
+	compareEmpty(t, "string", "def", func(fs *flag.FlagSet, dst *string) *flag.Flag {
+		return fs.NewVar(dst, "value", "def", "")
+	}, "--value=")
+	compareEmpty(t, "string slice", []string{"d"}, func(fs *flag.FlagSet, dst *[]string) *flag.Flag {
+		return fs.NewVar(dst, "value", []string{"d"}, "")
+	}, "--value=")
+	compareEmpty(t, "int slice", []int{9}, func(fs *flag.FlagSet, dst *[]int) *flag.Flag {
+		return fs.NewVar(dst, "value", []int{9}, "")
+	}, "--value=")
+	compareEmpty(t, "map", map[string]int{"a": 1}, func(fs *flag.FlagSet, dst *map[string]int) *flag.Flag {
+		return fs.NewVar(dst, "value", map[string]int{"a": 1}, "")
+	}, "--value=")
 }
 
 func TestBindConfigTypedValues(t *testing.T) {
@@ -358,8 +487,8 @@ func TestBindConfigNilIsNoValue(t *testing.T) {
 			portFlag := fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
 			fs.NewVar(&tags, "tag", []string{"d"}, "").BindConfig(get, "tag")
 			fs.NewVar(&limits, "limit", map[string]int{"a": 1}, "").BindConfig(get, "limit")
-			// A nil value falls through to the binding before it.
-			fs.NewVar(&after, "after", 1, "").BindEnv("GPTEST_AFTER").BindConfig(get, "after")
+			// A nil value falls through to the binding bound after it.
+			fs.NewVar(&after, "after", 1, "").BindConfig(get, "after").BindEnv("GPTEST_AFTER")
 
 			if err := fs.Parse(nil); err != nil {
 				t.Fatalf("a nil value is not an error: %v", err)
@@ -464,7 +593,7 @@ func TestBindConfigGetterNotCalledForCommandLineFlags(t *testing.T) {
 	get := func(string) any { calls++; return 2 }
 	var port, workers int
 	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port")
-	fs.NewVar(&workers, "workers", 1, "").BindConfig(get, "workers").BindEnv("GPTEST_PORT")
+	fs.NewVar(&workers, "workers", 1, "").BindEnv("GPTEST_PORT").BindConfig(get, "workers")
 
 	if err := fs.Parse([]string{"--port", "3"}); err != nil {
 		t.Fatal(err)
@@ -603,14 +732,14 @@ func TestBindInUsage(t *testing.T) {
 	fs.New("plain", "", "no bindings")
 	var port int
 	var listen string
-	fs.NewVarP(&port, "port", "p", 8080, "listen port").BindEnv("GPTEST_PORT", "GPTEST_PORT_OLD")
+	fs.NewVarP(&port, "port", "p", 8080, "listen port").BindEnv("GPTEST_PORT").BindEnv("GPTEST_PORT_OLD")
 	f := fs.NewVar(&listen, "listen", "", "address").BindEnv("GPTEST_LISTEN").BindConfig(mapGetter(nil), "listen")
 	f.Deprecated = "use --port"
 
 	usage := fs.FlagUsages()
 	for _, want := range []string{
-		"  -p, --port int        listen port (default 8080) (env GPTEST_PORT_OLD, env GPTEST_PORT)\n",
-		"      --listen string   address (config listen, env GPTEST_LISTEN) (DEPRECATED: use --port)\n",
+		"  -p, --port int        listen port (default 8080) (env GPTEST_PORT, env GPTEST_PORT_OLD)\n",
+		"      --listen string   address (env GPTEST_LISTEN, config listen) (DEPRECATED: use --port)\n",
 		"      --plain string    no bindings\n",
 	} {
 		if !strings.Contains(usage, want) {
@@ -620,12 +749,12 @@ func TestBindInUsage(t *testing.T) {
 }
 
 // An invalid value in the binding that wins is an error: Parse does not fall
-// through to the binding behind it.
+// through to the binding bound after it.
 func TestBindInvalidWinningBindingDoesNotFallThrough(t *testing.T) {
 	fs := newBindSet(t, map[string]string{"GPTEST_PORT": "5"})
 	get := mapGetter(map[string]any{"port": "notanint"})
 	var port int
-	fs.NewVar(&port, "port", 8080, "").BindEnv("GPTEST_PORT").BindConfig(get, "port")
+	fs.NewVar(&port, "port", 8080, "").BindConfig(get, "port").BindEnv("GPTEST_PORT")
 
 	err := fs.Parse(nil)
 	if err == nil {
@@ -707,7 +836,7 @@ func TestParseAllLeavesBindingsUnapplied(t *testing.T) {
 
 func TestBindPanics(t *testing.T) {
 	tests := map[string]func(f *flag.Flag){
-		"empty env name":    func(f *flag.Flag) { f.BindEnv("GPTEST_PORT", "") },
+		"empty env name":    func(f *flag.Flag) { f.BindEnv("") },
 		"nil config getter": func(f *flag.Flag) { f.BindConfig(nil, "port") },
 		"empty config key":  func(f *flag.Flag) { f.BindConfig(mapGetter(nil), "") },
 	}

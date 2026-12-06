@@ -100,9 +100,10 @@ bool.
 
 ## Environment variables and config values
 
-A flag can take its value from somewhere other than the command line. Bind the
-sources on the `*Flag` that `NewVar` and `NewVarP` return. With
-[ophio](https://github.com/naja-go/ophio) reading the config file:
+A flag can take its value from somewhere other than the command line. Call
+`BindEnv` and `BindConfig` on the `*Flag` that `NewVar` and `NewVarP` return,
+and parse as usual. With [ophio](https://github.com/naja-go/ophio) reading the
+config file:
 
 ```go
 config := ophio.New(".")
@@ -115,6 +116,7 @@ fs := gpflag.NewFlagSet("app", gpflag.ContinueOnError)
 var listen string
 fs.NewVarP(&listen, "listen", "l", ":8090", "address to listen on").
 	BindEnv("APP_LISTEN").
+	BindEnv("APP_PORT_LISTEN").
 	BindConfig(config.Get, "server.listen")
 
 if err := fs.Parse(os.Args[1:]); err != nil {
@@ -122,53 +124,62 @@ if err := fs.Parse(os.Args[1:]); err != nil {
 }
 ```
 
-`listen` is now `--listen` if it was given, or else `server.listen` from
-`app.yaml`, or else `$APP_LISTEN`, or else `:8090`.
+`listen` is now `--listen` if it was given, or else `$APP_LISTEN`, or else
+`$APP_PORT_LISTEN`, or else `server.listen` from `app.yaml`, or else `:8090`.
 
 ### Which source wins
 
-The command line always wins. After it, **the binding made last wins**: `Parse`
-gives a flag that is not on the command line the value of the last binding made
-for it that has a value. The flag above prefers the config file to the
-environment, and swapping the two calls makes it prefer the environment:
+The command line always comes first, then the bindings **in the order they were
+made**, then the flag's default. `Parse` uses the first binding of a flag that
+has a value, so the flag above reads the environment before the config file.
+
+The order of the calls **is** the precedence, top-down: nothing gives the
+environment or the config file a rank of its own, so the 12-factor stack is the
+natural way to write it, the environment first and the config file after it:
 
 ```go
 fs.NewVar(&listen, "listen", ":8090", "address to listen on").
-	BindConfig(config.Get, "server.listen").
-	BindEnv("APP_LISTEN") // bound last, so it wins over the config file
+	BindEnv("APP_LISTEN").                    // 1. the environment
+	BindConfig(config.Get, "server.listen")   // 2. the config file
 ```
 
-The order of the calls **is** the precedence: nothing gives the environment or
-the config file a rank of its own. A program that wants 12-factor layering
-states it by binding the config first and the environment last:
+Swap the two calls and the config file wins over the environment instead.
+Binding more places extends the chain downwards, and the compiled-in default is
+always last.
 
-```go
-f.BindConfig(config.Get, "server.listen").BindEnv("APP_LISTEN")
-```
+A binding whose value does not parse is an error. That value is not reported as
+absent and the chain does not continue past it: a broken config file is not
+swallowed because an environment variable was set too, nor the other way
+round.
 
 ### Environment variables
 
-`BindEnv` names one or more environment variables. A variable that is set is
-parsed as the flag's argument would be. With several names the last one that is
-set wins, like the bindings themselves.
-
-A variable that is set to the empty string counts as **not set**, and `Parse`
-moves on to the next binding. That is deliberate, and it diverges from the
-command line: an empty argument on the command line is an explicit act, while
-an empty environment variable usually is not. Compose, Kubernetes and CI
-matrices produce one whenever a variable is unset by being passed empty, and
-`APP_DEBUG=` must not be a startup error for a bool, nor quietly wipe the
-default of a list or a map. Use `BindEnvAllowEmpty` for the command line
-behavior, where `""` sets a string flag to `""`, replaces a list or a map with
-an empty one, and fails to parse for a bool or a number:
+`BindEnv` takes one name and is called once per variable. A variable that is
+set is parsed as the flag's argument would be:
 
 ```go
-fs.NewVar(&tags, "tag", []string{"default"}, "tags").
-	BindEnvAllowEmpty("APP_TAGS")
+fs.NewVar(&port, "port", 8080, "listen port").
+	BindEnv("APP_PORT").
+	BindEnv("PORT") // used when APP_PORT is not set
 ```
 
-Help output lists the variables, and the config keys, highest precedence first:
-`(config server.listen, env APP_LISTEN)`.
+A variable that is set to the empty string **is a value**, exactly as `--port=`
+is on the command line, and parses the same way. That is one rule for both
+sources, and it has consequences worth knowing before a deployment finds them:
+
+- `APP_DEBUG=` on a bool fails with `must be true or false`. A variable that is
+  not set at all is what falls through to the next binding; a variable that is
+  set to nothing is an argument that does not parse.
+- `APP_TAGS=` on a list, or `APP_LIMITS=` on a map, **clears the default**: the
+  flag ends up with an empty value rather than its compiled-in one.
+- `APP_LISTEN=` on a string sets it to `""`.
+
+This is the same trade the command line makes, and Compose, Kubernetes and CI
+matrices that pass an empty variable through now say so explicitly.
+
+Help output lists the variables and the config keys in precedence order, the
+one that wins first: `(env APP_LISTEN, env APP_PORT_LISTEN, config
+server.listen)`.
 
 ### Config values
 
@@ -222,8 +233,8 @@ the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
 as an `InvalidBoundValueError`.
 
 A value that is there but is not valid for the flag is an error, and `Parse`
-does not fall back to the binding behind it: a broken config file should not be
-swallowed because an environment variable happened to be set too.
+does not fall back to the binding bound after it: a broken config file should
+not be swallowed because the binding above it happened to be empty.
 
 The error names the flag, where the value came from and what it was, and carries
 the cause, so the message is actionable on its own:
