@@ -56,7 +56,7 @@ func (f *FlagSet) NewVarP[T any](p *T, name, shorthand string, value T, usage st
 
 `NewVar` and `NewVarP` bind a variable you already hold and return the non-generic
 `*Flag`, which is where you set `Hidden`, `Deprecated`, `NoOptDefVal`, or can
-read `Changed`. `fs.Lookup(name)` returns the `*Flag` for any flag.
+ask `IsSet()`. `fs.Lookup(name)` returns the `*Flag` for any flag.
 
 There is no package global flag set: unlike `pflag` and Go's `flag`, `gpflag` has no
 `CommandLine` and no package-level `New`, `Parse`, `Lookup`, or `Args`.
@@ -238,9 +238,13 @@ getter, it must not call `Parse` or `Set`.
 
 ### Where a value came from
 
-`Changed` still reports only the command line. `flag.Source()` reports where
-the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
-`SourceConfig`. Invalid values from bindings are all reported together, each
+`flag.Source()` reports where the value came from: `SourceDefault`,
+`SourceFlag` (the command line or `fs.Set`), `SourceEnv` or `SourceConfig`.
+`flag.IsSet()` reports whether it came from anywhere but the default, which is
+the question behind "was this required flag provided?". Both are also on the
+flag set by name: `fs.Source("port")` and `fs.IsSet("port")`.
+
+Invalid values from bindings are all reported together, each
 as an `InvalidBoundValueError`. With a config loader, an invalid value for a
 flag the loader can see is reported before anything is loaded.
 
@@ -262,9 +266,8 @@ value it points at, never its address.
 `ParseAll` leaves setting the flags to the function it takes, so it does not
 apply the bindings.
 
-ophio's providers decide from `Changed`, which stays false for a value a binding
-supplied, so until they consult `Source()` use gpflag bindings for leaf flags or
-ophio providers for layered config, not both for the same key.
+ophio's flag provider goes the other way and copies flag values into the
+config. Use bindings or the provider for a key, not both.
 
 ## Moving from spf13/pflag
 
@@ -276,6 +279,7 @@ ophio providers for layered config, not both for the same key.
 | `flag := fs.VarPF(&level, "level", "l", "usage")` | `flag := fs.NewVarP(&level, "level", "l", level, "usage")` |
 | `fs.GetInt("n")` | `fs.TryGet[int]("n")` |
 | `pflag.CommandLine`, `pflag.Parse()` | `fs := gpflag.NewFlagSet(os.Args[0], gpflag.ExitOnError)`, `fs.Parse(os.Args[1:])` |
+| `flag.Changed`, `fs.Changed("n")` | `flag.Source() == gpflag.SourceFlag` for the command line alone, or `flag.IsSet()` and `fs.IsSet("n")` for any value that is not the default |
 | `pflag.PFlagFromGoFlag` | `gpflag.FlagFromGoFlag` |
 
 A user of your program can see these changes:
@@ -356,7 +360,7 @@ may also implement these optional interfaces:
 | --- | --- | --- |
 | `BoolFlag` | `IsBoolFlag() bool` | The flag may be given without an argument, meaning `true`. |
 | `NoOptDefaulter` | `NoOptDefValue() string` | Supplies the text parsed when the flag has no argument. |
-| `FirstSetter` | `SetFirst(text string, first bool) error` | Called instead of `Set`; `first` is true until the flag is `Changed`. |
+| `FirstSetter` | `SetFirst(text string, first bool) error` | Called instead of `Set`; `first` is true until the flag is set on the command line. |
 | `Getter` | `Get() any` | Supplies the value for `Get[T]` when the `Value` is not a `*T`. |
 
 The hooks apply however the flag is registered: `New`, `NewVar`, or `AddFlag`

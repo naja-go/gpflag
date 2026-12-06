@@ -140,7 +140,6 @@ type Flag struct {
 	Usage               string              // help message
 	Value               Value               // value as set
 	DefValue            string              // default value (as text); for usage message
-	Changed             bool                // If the user set the value (or if left to default)
 	NoOptDefVal         string              // default value (as text); if the flag is on the command line without any options
 	Deprecated          string              // If this flag is deprecated, this string is the new or now thing to use
 	Hidden              bool                // used by cobra.Command to allow flags to be hidden from help/usage text
@@ -149,7 +148,7 @@ type Flag struct {
 
 	usageSyntax *string   // set by SetUsageSyntax. Nil falls back to the default text
 	bindings    []binding // set by BindEnv and BindConfig, highest precedence first
-	source      Source    // the binding that Parse took the value from, if any
+	source      Source    // where the value came from: Set, or the binding Parse took it from
 }
 
 // SetUsageSyntax sets the text that help output prints directly after the
@@ -383,7 +382,7 @@ func (f *FlagSet) Set(name, value string) error {
 
 	var err error
 	if setter, ok := flag.Value.(FirstSetter); ok {
-		err = setter.SetFirst(value, !flag.Changed)
+		err = setter.SetFirst(value, flag.source != SourceFlag)
 	} else {
 		err = flag.Value.Set(value)
 	}
@@ -395,14 +394,14 @@ func (f *FlagSet) Set(name, value string) error {
 		}
 	}
 
-	if !flag.Changed {
+	if flag.source != SourceFlag {
 		if f.actual == nil {
 			f.actual = make(map[NormalizedName]*Flag)
 		}
 		f.actual[normalName] = flag
 		f.orderedActual = append(f.orderedActual, flag)
 
-		flag.Changed = true
+		flag.source = SourceFlag
 	}
 
 	if flag.Deprecated != "" {
@@ -427,15 +426,21 @@ func (f *FlagSet) SetAnnotation(name, key string, values []string) error {
 	return nil
 }
 
-// Changed returns true if the flag was explicitly set during Parse() and false
-// otherwise
-func (f *FlagSet) Changed(name string) bool {
+// Source reports where the named flag's current value came from. It reports
+// SourceDefault for a flag that does not exist.
+func (f *FlagSet) Source(name string) Source {
 	flag := f.Lookup(name)
-	// If a flag doesn't exist, it wasn't changed....
 	if flag == nil {
-		return false
+		return SourceDefault
 	}
-	return flag.Changed
+	return flag.Source()
+}
+
+// IsSet reports whether the named flag was given a value: on the command
+// line, with Set, or by a binding. It reports false for a flag that still
+// holds its default and for a flag that does not exist.
+func (f *FlagSet) IsSet(name string) bool {
+	return f.Source(name) != SourceDefault
 }
 
 // PrintDefaults prints, to standard error unless configured

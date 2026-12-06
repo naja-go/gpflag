@@ -892,7 +892,7 @@ func TestParseRepeated(t *testing.T) {
 	})
 }
 
-func TestChangedHelper(t *testing.T) {
+func TestIsSetHelper(t *testing.T) {
 	f := NewFlagSet("changedtest", ContinueOnError)
 	f.New("changed", false, "changed bool")
 	f.New("settrue", true, "true to true")
@@ -903,19 +903,19 @@ func TestChangedHelper(t *testing.T) {
 	if err := f.Parse(args); err != nil {
 		t.Error("f.Parse() = false after Parse")
 	}
-	if !f.Changed("changed") {
+	if !f.IsSet("changed") {
 		t.Errorf("--changed wasn't changed!")
 	}
-	if !f.Changed("settrue") {
+	if !f.IsSet("settrue") {
 		t.Errorf("--settrue wasn't changed!")
 	}
-	if !f.Changed("setfalse") {
+	if !f.IsSet("setfalse") {
 		t.Errorf("--setfalse wasn't changed!")
 	}
-	if f.Changed("unchanged") {
+	if f.IsSet("unchanged") {
 		t.Errorf("--unchanged was changed!")
 	}
-	if f.Changed("invalid") {
+	if f.IsSet("invalid") {
 		t.Errorf("--invalid was changed!")
 	}
 	if f.ArgsLenAtDash() != -1 {

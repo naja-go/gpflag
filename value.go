@@ -48,7 +48,7 @@ type NoOptDefaulter interface {
 // FirstSetter is a Value that distinguishes the first successful occurrence of
 // a flag from later ones, for example to replace a default list and then
 // append to it. FlagSet.Set and Parse call SetFirst instead of Set, with first
-// reporting whether the flag is not yet Changed. Calling Value.Set directly
+// reporting whether the flag is not yet set on the command line or with Set. Calling Value.Set directly
 // bypasses it.
 type FirstSetter interface {
 	Value

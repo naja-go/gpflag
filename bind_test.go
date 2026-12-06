@@ -70,8 +70,11 @@ func TestBindPrecedence(t *testing.T) {
 			if got := f.Source(); got != tt.source {
 				t.Errorf("got source %v, want %v", got, tt.source)
 			}
-			if wantChanged := tt.source == flag.SourceFlag; f.Changed != wantChanged {
-				t.Errorf("got Changed %v, want %v", f.Changed, wantChanged)
+			if wantSet := tt.source != flag.SourceDefault; f.IsSet() != wantSet || fs.IsSet("listen") != wantSet {
+				t.Errorf("got IsSet %v and %v, want %v", f.IsSet(), fs.IsSet("listen"), wantSet)
+			}
+			if got := fs.Source("listen"); got != tt.source {
+				t.Errorf("got FlagSet.Source %v, want %v", got, tt.source)
 			}
 		})
 	}
@@ -1000,5 +1003,22 @@ func TestParseAllDoesNotCallTheConfigLoader(t *testing.T) {
 	}
 	if loads != 0 {
 		t.Errorf("got %d loads, want none", loads)
+	}
+}
+
+// A flag that does not exist has no source and is not set. Set counts as the
+// command line.
+func TestSourceAndIsSetByName(t *testing.T) {
+	fs := newBindSet(t, nil)
+	fs.New("port", 8080, "")
+
+	if fs.IsSet("port") || fs.IsSet("missing") || fs.Source("missing") != flag.SourceDefault {
+		t.Error("a default or missing flag reports a value")
+	}
+	if err := fs.Set("port", "1"); err != nil {
+		t.Fatal(err)
+	}
+	if !fs.IsSet("port") || fs.Source("port") != flag.SourceFlag || !fs.Lookup("port").IsSet() {
+		t.Errorf("got IsSet %v from %v after Set, want SourceFlag", fs.IsSet("port"), fs.Source("port"))
 	}
 }

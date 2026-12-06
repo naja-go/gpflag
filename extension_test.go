@@ -55,7 +55,7 @@ func TestCustomFirstSuccessfulOccurrence(t *testing.T) {
 	defaults := firstAware{"default"}
 	fs := flag.NewFlagSet("custom", flag.ContinueOnError)
 	f := newFlag(fs, "value", defaults, "")
-	if err := fs.Set("value", "bad"); err == nil || f.Changed {
+	if err := fs.Set("value", "bad"); err == nil || f.IsSet() {
 		t.Fatal("failed first occurrence was accepted or marked changed")
 	}
 	if err := fs.Set("value", "first"); err != nil {
