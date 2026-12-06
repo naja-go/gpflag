@@ -210,6 +210,22 @@ func (e *InvalidBoundValueError) GetValue() any {
 	return e.value
 }
 
+// ConfigLoadError is the error Parse returns when the function set with
+// FlagSet.SetConfigLoader fails.
+type ConfigLoadError struct {
+	cause error
+}
+
+// Error implements error.
+func (e *ConfigLoadError) Error() string {
+	return fmt.Sprintf("loading config: %v", e.cause)
+}
+
+// Unwrap implements errors.Unwrap.
+func (e *ConfigLoadError) Unwrap() error {
+	return e.cause
+}
+
 // InvalidSyntaxError is the error returned when a bad flag name is passed on
 // the command line.
 type InvalidSyntaxError struct {

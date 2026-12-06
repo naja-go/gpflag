@@ -203,34 +203,46 @@ sees their defaults.
 `Parse` calls the getter, not `BindConfig`, so the config only has to be loaded
 by the time `Parse` runs.
 
-When the location of the config file is itself a flag, load the file the first
-time the getter is called. `Parse` sets every flag that has no `BindConfig`
-before it calls any getter, so `--config` already has its value by then:
+### A config file named by a flag
+
+When the location of the config file is itself a flag, hand `Parse` the
+function that loads it:
 
 ```go
+config := ophio.New(".")
+
 var configFile, listen string
 fs.NewVar(&configFile, "config", "app.yaml", "config file").BindEnv("APP_CONFIG")
+fs.NewVar(&listen, "listen", ":8090", "address to listen on").BindConfig(config.Get, "server.listen")
 
-var config *ophio.Ophio
-get := func(key string) any {
-	if config == nil {
-		config = ophio.New(".")
-		if err := config.Load(file.Provider(configFile), yaml.Parser()); err != nil {
-			log.Fatal(err)
-		}
-	}
-	return config.Get(key)
+fs.SetConfigLoader(func() error {
+	return config.Load(file.Provider(configFile), yaml.Parser())
+})
+
+if err := fs.Parse(os.Args[1:]); err != nil {
+	log.Fatal(err) // loading config: open app.yaml: no such file or directory
 }
-
-fs.NewVar(&listen, "listen", ":8090", "address to listen on").BindConfig(get, "server.listen")
 ```
+
+`Parse` works in this order:
+
+1. the command line;
+2. every flag that has no `BindConfig`, so `--config` has its value whether it
+   came from the command line, from `$APP_CONFIG` or from its default;
+3. the loader, once;
+4. every flag that has a `BindConfig`.
+
+An error from the loader is returned by `Parse` as a `*ConfigLoadError`, and no
+getter is called. The loader is not called when an earlier step failed. Like a
+getter, it must not call `Parse` or `Set`.
 
 ### Where a value came from
 
 `Changed` still reports only the command line. `flag.Source()` reports where
 the value came from: `SourceDefault`, `SourceFlag`, `SourceEnv` or
 `SourceConfig`. Invalid values from bindings are all reported together, each
-as an `InvalidBoundValueError`.
+as an `InvalidBoundValueError`. With a config loader, an invalid value for a
+flag the loader can see is reported before anything is loaded.
 
 A value that is there but is not valid for the flag is an error, and `Parse`
 does not fall back to the binding bound after it: a broken config file should

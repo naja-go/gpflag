@@ -6,6 +6,7 @@ package gpflag_test
 
 import (
 	"errors"
+	"io"
 	"reflect"
 	"strings"
 	"testing"
@@ -459,9 +460,6 @@ func TestBindConfigNilMeansNoValue(t *testing.T) {
 	}
 }
 
-// A getter may load its config on first use from a flag that says where the
-// config is: flags without a config binding are resolved before any getter
-// runs, whatever order the flags were defined in.
 // A getter's typed nil is a nil: no default is cleared and no error names a
 // type the flag cannot take.
 func TestBindConfigNilIsNoValue(t *testing.T) {
@@ -548,6 +546,9 @@ func TestBindConfigDereferencesPointers(t *testing.T) {
 	}
 }
 
+// A getter may load its config on first use from a flag that says where the
+// config is: flags without a config binding are resolved before any getter
+// runs, whatever order the flags were defined in.
 func TestBindConfigGetterSeesFlagsWithoutConfig(t *testing.T) {
 	tests := map[string]struct {
 		args []string
@@ -788,7 +789,7 @@ func TestBindConfigGetterMustNotCallBack(t *testing.T) {
 			if err := fs.Parse(nil); err != nil {
 				t.Fatalf("the getter's own call should not fail the parse: %v", err)
 			}
-			if inner == nil || !strings.Contains(inner.Error(), "from a config getter") {
+			if inner == nil || !strings.Contains(inner.Error(), "from a config loader or getter") {
 				t.Errorf("got %v, want an error about a config getter", inner)
 			}
 			if port != 9000 {
@@ -864,5 +865,140 @@ func TestSourceString(t *testing.T) {
 		if got := source.String(); got != want {
 			t.Errorf("got %q, want %q", got, want)
 		}
+	}
+}
+
+// The loader runs once, after the flags it may rely on and before any getter,
+// wherever the config location came from.
+func TestConfigLoader(t *testing.T) {
+	tests := map[string]struct {
+		args []string
+		env  map[string]string
+		want string
+	}{
+		"location from default":      {want: "app.yaml"},
+		"location from environment":  {env: map[string]string{"GPTEST_CONFIG": "env.yaml"}, want: "env.yaml"},
+		"location from command line": {args: []string{"--config", "cli.yaml"}, env: map[string]string{"GPTEST_CONFIG": "env.yaml"}, want: "cli.yaml"},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(t, tt.env)
+			var (
+				configFile, listen string
+				config             map[string]any
+				events             []string
+			)
+			get := func(key string) any {
+				events = append(events, "get "+key)
+				return config[key]
+			}
+			// The flags that read the config are defined before the one the
+			// loader depends on.
+			listenFlag := fs.NewVar(&listen, "listen", ":8090", "").BindConfig(get, "listen")
+			fs.New("workers", 1, "")
+			fs.Lookup("workers").BindConfig(get, "workers")
+			fs.NewVar(&configFile, "config", "app.yaml", "").BindEnv("GPTEST_CONFIG")
+
+			fs.SetConfigLoader(func() error {
+				events = append(events, "load "+configFile)
+				config = map[string]any{"listen": ":1"}
+				return nil
+			})
+
+			if err := fs.Parse(tt.args); err != nil {
+				t.Fatal(err)
+			}
+			if want := []string{"load " + tt.want, "get listen", "get workers"}; !reflect.DeepEqual(events, want) {
+				t.Errorf("got events %q, want %q", events, want)
+			}
+			if listen != ":1" || listenFlag.Source() != flag.SourceConfig {
+				t.Errorf("got listen %q from %v, want :1 from the config", listen, listenFlag.Source())
+			}
+		})
+	}
+}
+
+// A loader that fails stops Parse before any getter reads the config.
+func TestConfigLoaderError(t *testing.T) {
+	fs := newBindSet(t, nil)
+	cause := errors.New("no such file")
+	var listen string
+	gets := 0
+	f := fs.NewVar(&listen, "listen", ":8090", "").BindConfig(func(string) any { gets++; return ":1" }, "listen")
+	fs.SetConfigLoader(func() error { return cause })
+
+	err := fs.Parse(nil)
+	if _, ok := errors.AsType[*flag.ConfigLoadError](err); !ok || !errors.Is(err, cause) {
+		t.Fatalf("got %v, want a ConfigLoadError that wraps the cause", err)
+	}
+	if got, want := err.Error(), "loading config: no such file"; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if gets != 0 || listen != ":8090" || f.Source() != flag.SourceDefault {
+		t.Errorf("got %d getter calls and listen %q from %v, want the default untouched", gets, listen, f.Source())
+	}
+}
+
+// The loader is not called when Parse has already failed, on the command line
+// or on a flag that the loader may rely on.
+func TestConfigLoaderNotCalledAfterAnError(t *testing.T) {
+	tests := map[string]struct {
+		args []string
+		env  map[string]string
+	}{
+		"command line error":     {args: []string{"--nope"}},
+		"invalid bound location": {env: map[string]string{"GPTEST_RETRIES": "many"}},
+	}
+	for name, tt := range tests {
+		t.Run(name, func(t *testing.T) {
+			fs := newBindSet(t, tt.env)
+			fs.SetOutput(io.Discard)
+			loads, gets := 0, 0
+			fs.New("retries", 3, "")
+			fs.Lookup("retries").BindEnv("GPTEST_RETRIES")
+			fs.New("listen", ":8090", "")
+			fs.Lookup("listen").BindConfig(func(string) any { gets++; return nil }, "listen")
+			fs.SetConfigLoader(func() error { loads++; return nil })
+
+			if err := fs.Parse(tt.args); err == nil {
+				t.Fatal("got no error")
+			}
+			if loads != 0 || gets != 0 {
+				t.Errorf("got %d loads and %d getter calls, want none", loads, gets)
+			}
+		})
+	}
+}
+
+// A loader, like a getter, must not call back into the flag set.
+func TestConfigLoaderMustNotCallBack(t *testing.T) {
+	fs := newBindSet(t, nil)
+	fs.New("port", 8080, "")
+	var inner error
+	fs.SetConfigLoader(func() error {
+		inner = fs.Set("port", "1")
+		return nil
+	})
+
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	if inner == nil || !strings.Contains(inner.Error(), "from a config loader or getter") {
+		t.Errorf("got %v, want an error about a config loader", inner)
+	}
+}
+
+// ParseAll leaves the bindings unapplied, so it has no config to load.
+func TestParseAllDoesNotCallTheConfigLoader(t *testing.T) {
+	fs := newBindSet(t, nil)
+	fs.New("port", 8080, "")
+	loads := 0
+	fs.SetConfigLoader(func() error { loads++; return nil })
+
+	if err := fs.ParseAll(nil, func(*flag.Flag, string) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if loads != 0 {
+		t.Errorf("got %d loads, want none", loads)
 	}
 }

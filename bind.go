@@ -104,8 +104,8 @@ func (f *Flag) BindEnv(name string) *Flag {
 //
 // get is called by Parse, not by BindConfig, so the configuration it reads
 // from may be loaded after the flags are defined. Parse sets every flag that
-// has no BindConfig before it calls any get, so a get may load its
-// configuration on first use from a flag that holds the file's location.
+// has no BindConfig before it calls any get; see FlagSet.SetConfigLoader for
+// loading the configuration from a location that such a flag holds.
 //
 // A getter must not call Parse or Set itself, and must not rely on another
 // flag that has a config binding: the bindings of such flags are still being
@@ -160,30 +160,73 @@ func (f *Flag) hasConfigBinding() bool {
 	return slices.ContainsFunc(f.bindings, func(b binding) bool { return b.source == SourceConfig })
 }
 
-// errGetterCallback is returned when a config getter calls back into the flag
-// set. Bindings are resolved inside Parse, so a getter that parses or sets
-// flags has no defined result and would recurse without end.
-var errGetterCallback = errors.New("gpflag: Parse or Set called from a config getter")
+// SetConfigLoader sets a function that Parse calls to load the configuration
+// that the getters of BindConfig read from. It is for a program whose config
+// location is itself a flag:
+//
+//	fs.NewVar(&configFile, "config", "app.yaml", "config file").BindEnv("APP_CONFIG")
+//	fs.NewVar(&listen, "listen", ":8090", "address").BindConfig(config.Get, "server.listen")
+//
+//	fs.SetConfigLoader(func() error {
+//		return config.Load(file.Provider(configFile), yaml.Parser())
+//	})
+//
+// Parse calls load once, after the command line and after every flag that has
+// no BindConfig has its value, and before it calls any getter. So load sees
+// --config whether it came from the command line, from $APP_CONFIG or from its
+// default. It does not see a flag that has a BindConfig of its own: those
+// still hold their defaults.
+//
+// An error from load is returned by Parse, wrapped in a *ConfigLoadError, and
+// no getter is called. load is not called at all when Parse already failed:
+// on the command line, or on an invalid value for one of the flags that load
+// can see.
+//
+// Like a getter, load must not call Parse or Set.
+func (f *FlagSet) SetConfigLoader(load func() error) {
+	f.loadConfig = load
+}
+
+// errResolving is returned when a config loader or getter calls back into the
+// flag set. Both run inside Parse, so one that parses or sets flags has no
+// defined result and would recurse without end.
+var errResolving = errors.New("gpflag: Parse or Set called from a config loader or getter")
 
 // resolveBindings gives every flag that was not set on the command line the
 // value of the first binding made for it that has one. It reports every
 // invalid value, not only the first.
 //
-// Flags without a config binding are resolved first, so that a config getter
-// can rely on a flag that says where the configuration is.
+// Flags without a config binding are resolved first. The config loader runs
+// next, so that it and the getters can rely on a flag that says where the
+// configuration is, and the flags with a config binding come last.
 func (f *FlagSet) resolveBindings() error {
 	f.resolving = true
 	defer func() { f.resolving = false }()
 
+	err := f.resolvePass(false)
+	if f.loadConfig != nil {
+		// The loader relies on the flags of the first pass, and the getters
+		// rely on the loader.
+		if err != nil {
+			return err
+		}
+		if err := f.loadConfig(); err != nil {
+			return &ConfigLoadError{cause: err}
+		}
+	}
+	return errors.Join(err, f.resolvePass(true))
+}
+
+// resolvePass resolves the flags that have a config binding, or those that
+// have none.
+func (f *FlagSet) resolvePass(withConfig bool) error {
 	var errs []error
-	for _, withConfig := range []bool{false, true} {
-		for _, flag := range f.orderedFormal {
-			if flag.Changed || len(flag.bindings) == 0 || flag.hasConfigBinding() != withConfig {
-				continue
-			}
-			if err := flag.resolve(); err != nil {
-				errs = append(errs, err)
-			}
+	for _, flag := range f.orderedFormal {
+		if flag.Changed || len(flag.bindings) == 0 || flag.hasConfigBinding() != withConfig {
+			continue
+		}
+		if err := flag.resolve(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
