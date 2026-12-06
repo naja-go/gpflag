@@ -6,7 +6,10 @@
 
 package gpflag
 
-import "fmt"
+import (
+	"fmt"
+	"reflect"
+)
 
 // notExistErrorMessageType specifies which flavor of "flag does not exist"
 // is printed by NotExistError. This allows the related errors to be grouped
@@ -131,6 +134,96 @@ func (e *InvalidValueError) GetFlag() *Flag {
 // GetValue returns the invalid value that was provided.
 func (e *InvalidValueError) GetValue() string {
 	return e.value
+}
+
+// InvalidBoundValueError is the error returned when a value from a flag's
+// BindEnv or BindConfig binding is not valid for the flag.
+type InvalidBoundValueError struct {
+	flag   *Flag
+	source Source
+	key    string
+	value  any
+	cause  error
+}
+
+// Error implements error.
+//
+// The message names the value, the flag, the source and the key, and carries
+// the cause, so that a caller reading it can see where the bad value came from
+// and what it was.
+func (e *InvalidBoundValueError) Error() string {
+	flagName := "--" + e.flag.Name
+	if e.source == SourceEnv {
+		return fmt.Sprintf("invalid value %s for %q flag from environment variable %s: %v",
+			formatBoundValue(e.value), flagName, e.key, e.cause)
+	}
+	return fmt.Sprintf("invalid value %s for %q flag from config key %s: %v",
+		formatBoundValue(e.value), flagName, e.key, e.cause)
+}
+
+// formatBoundValue formats a value for an error message. A string is quoted,
+// a pointer is followed to the value it points at, and a nil or a nil pointer
+// is named by its type, so the message never carries a heap address.
+func formatBoundValue(value any) string {
+	for {
+		v := reflect.ValueOf(value)
+		if !v.IsValid() {
+			return "<nil>"
+		}
+		if v.Kind() != reflect.Pointer {
+			if text, ok := value.(string); ok {
+				return fmt.Sprintf("%q", text)
+			}
+			return fmt.Sprintf("%v", value)
+		}
+		if v.IsNil() {
+			return fmt.Sprintf("%T", value)
+		}
+		value = v.Elem().Interface()
+	}
+}
+
+// Unwrap implements errors.Unwrap.
+func (e *InvalidBoundValueError) Unwrap() error {
+	return e.cause
+}
+
+// GetFlag returns the flag for which the error occurred.
+func (e *InvalidBoundValueError) GetFlag() *Flag {
+	return e.flag
+}
+
+// GetSource returns the kind of binding the value came from: SourceEnv or
+// SourceConfig.
+func (e *InvalidBoundValueError) GetSource() Source {
+	return e.source
+}
+
+// GetKey returns the environment variable name or config key that the value
+// was bound to.
+func (e *InvalidBoundValueError) GetKey() string {
+	return e.key
+}
+
+// GetValue returns the invalid value that was provided.
+func (e *InvalidBoundValueError) GetValue() any {
+	return e.value
+}
+
+// ConfigLoadError is the error Parse returns when the function set with
+// FlagSet.SetConfigLoader fails.
+type ConfigLoadError struct {
+	cause error
+}
+
+// Error implements error.
+func (e *ConfigLoadError) Error() string {
+	return fmt.Sprintf("loading config: %v", e.cause)
+}
+
+// Unwrap implements errors.Unwrap.
+func (e *ConfigLoadError) Unwrap() error {
+	return e.cause
 }
 
 // InvalidSyntaxError is the error returned when a bad flag name is passed on

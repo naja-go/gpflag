@@ -129,6 +129,8 @@ type FlagSet struct {
 	normalizeNameFunc func(f *FlagSet, name string) NormalizedName
 
 	addedGoFlagSets []*goflag.FlagSet
+	resolving       bool         // resolveBindings is calling the config loader or a getter
+	loadConfig      func() error // set by SetConfigLoader; nil means there is nothing to load
 }
 
 // A Flag represents the state of a flag.
@@ -145,7 +147,9 @@ type Flag struct {
 	ShorthandDeprecated string              // If the shorthand of this flag is deprecated, this string is the new or now thing to use
 	Annotations         map[string][]string // used by cobra.Command bash autocomple code
 
-	usageSyntax *string // set by SetUsageSyntax. Nil falls back to the default text
+	usageSyntax *string   // set by SetUsageSyntax. Nil falls back to the default text
+	bindings    []binding // set by BindEnv and BindConfig, highest precedence first
+	source      Source    // the binding that Parse took the value from, if any
 }
 
 // SetUsageSyntax sets the text that help output prints directly after the
@@ -368,6 +372,9 @@ func (f *FlagSet) MarkHidden(name string) error {
 
 // Set sets the value of the named flag.
 func (f *FlagSet) Set(name, value string) error {
+	if f.resolving {
+		return errResolving
+	}
 	normalName := f.normalizeFlagName(name)
 	flag, ok := f.formal[normalName]
 	if !ok {
@@ -656,6 +663,9 @@ func (f *FlagSet) FlagUsagesWrapped(cols int) string {
 			} else {
 				line += fmt.Sprintf(" (default %s)", flag.DefValue)
 			}
+		}
+		if names := flag.bindingNames(); len(names) != 0 {
+			line += fmt.Sprintf(" (%s)", strings.Join(names, ", "))
 		}
 		if len(flag.Deprecated) != 0 {
 			line += fmt.Sprintf(" (DEPRECATED: %s)", flag.Deprecated)
@@ -1041,7 +1051,14 @@ func (f *FlagSet) parseArgs(args []string, fn parseFunc) (err error) {
 // include the command name.  Must be called after all flags in the FlagSet
 // are defined and before flags are accessed by the program.
 // The return value will be ErrHelp if -help was set but not defined.
+//
+// After the arguments, Parse gives each flag that was not among them the value
+// of the first binding made for it that has one; see Flag.BindEnv and
+// Flag.BindConfig.
 func (f *FlagSet) Parse(arguments []string) error {
+	if f.resolving {
+		return errResolving
+	}
 	if f.addedGoFlagSets != nil {
 		for _, goFlagSet := range f.addedGoFlagSets {
 			_ = goFlagSet.Parse(nil)
@@ -1051,15 +1068,17 @@ func (f *FlagSet) Parse(arguments []string) error {
 
 	f.args = make([]string, 0, len(arguments))
 
-	if len(arguments) == 0 {
-		return nil
-	}
-
 	set := func(_ *Flag, name, value string) error {
 		return f.Set(name, value)
 	}
 
-	err := f.parseArgs(arguments, set)
+	var err error
+	if len(arguments) != 0 {
+		err = f.parseArgs(arguments, set)
+	}
+	if err == nil {
+		err = f.resolveBindings()
+	}
 	if err != nil {
 		switch f.errorHandling {
 		case ContinueOnError:
@@ -1084,6 +1103,9 @@ type parseFunc func(flag *Flag, name, value string) error
 // called after all flags in the FlagSet are defined and before flags are
 // accessed by the program. The return value will be ErrHelp if -help was set
 // but not defined.
+//
+// ParseAll leaves setting the flags to fn, so unlike Parse it does not apply
+// the bindings made with BindEnv and BindConfig.
 func (f *FlagSet) ParseAll(arguments []string, fn func(flag *Flag, value string) error) error {
 	f.parsed = true
 	f.args = make([]string, 0, len(arguments))
