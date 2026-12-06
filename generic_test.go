@@ -32,7 +32,7 @@ func checkGenericScalar[T comparable](t *testing.T, initial T, text string, want
 			t.Fatal(err)
 		}
 		got, err := fs.TryGet[T]("value")
-		if err != nil || got != want || value != want || !f.Changed {
+		if err != nil || got != want || value != want || !f.IsSet() {
 			t.Fatalf("got %v (bound %v), %v; want %v", got, value, err, want)
 		}
 		for _, text := range invalid {

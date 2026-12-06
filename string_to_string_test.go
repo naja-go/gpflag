@@ -169,7 +169,7 @@ func TestStringToStringRejectsExtraCSVRecords(t *testing.T) {
 	if !reflect.DeepEqual(*values, map[string]string{"default": "retained"}) {
 		t.Fatalf("failed parsing changed the default map: %v", *values)
 	}
-	if f.Lookup("arg").Changed {
+	if f.Lookup("arg").IsSet() {
 		t.Fatal("failed parsing marked the flag as changed")
 	}
 }

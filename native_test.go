@@ -72,8 +72,8 @@ func TestCollectionErrorsAreAtomic(t *testing.T) {
 			t.Fatalf("accepted invalid slice %q", text)
 		}
 		got, _ := s.TryGet[[]uint8]()
-		if !reflect.DeepEqual(got, []uint8{7}) || s.Changed {
-			t.Fatalf("failed slice parse changed default/state: %v, %v", got, s.Changed)
+		if !reflect.DeepEqual(got, []uint8{7}) || s.IsSet() {
+			t.Fatalf("failed slice parse changed default/state: %v, %v", got, s.IsSet())
 		}
 	}
 	for _, text := range []string{"a=1,b=256", "missing-equals", "a=1\nb=2"} {
@@ -81,8 +81,8 @@ func TestCollectionErrorsAreAtomic(t *testing.T) {
 			t.Fatalf("accepted invalid map %q", text)
 		}
 		got, _ := m.TryGet[map[string]uint8]()
-		if !reflect.DeepEqual(got, map[string]uint8{"default": 7}) || m.Changed {
-			t.Fatalf("failed map parse changed default/state: %v, %v", got, m.Changed)
+		if !reflect.DeepEqual(got, map[string]uint8{"default": 7}) || m.IsSet() {
+			t.Fatalf("failed map parse changed default/state: %v, %v", got, m.IsSet())
 		}
 	}
 	if err := fs.Parse([]string{"--slice=1", "--map=a=1"}); err != nil {

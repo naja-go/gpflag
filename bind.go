@@ -133,12 +133,22 @@ func (f *Flag) BindConfig(get func(key string) any, key string) *Flag {
 	return f
 }
 
-// Source reports where the flag's current value came from.
+// Source reports where the flag's current value came from: SourceFlag for the
+// command line or FlagSet.Set, SourceEnv or SourceConfig for a binding, and
+// SourceDefault for a flag that still holds its default.
 func (f *Flag) Source() Source {
-	if f.Changed {
-		return SourceFlag
-	}
 	return f.source
+}
+
+// IsSet reports whether the flag was given a value: on the command line, with
+// FlagSet.Set, or by a binding. It is false for a flag that still holds its
+// default.
+//
+// Use it for a question such as "was this required flag provided?", which a
+// value from the environment answers as well as one from the command line.
+// Compare Source with SourceFlag to ask for the command line alone.
+func (f *Flag) IsSet() bool {
+	return f.source != SourceDefault
 }
 
 // bindingNames returns the flag's environment variables and config keys for
@@ -222,7 +232,7 @@ func (f *FlagSet) resolveBindings() error {
 func (f *FlagSet) resolvePass(withConfig bool) error {
 	var errs []error
 	for _, flag := range f.orderedFormal {
-		if flag.Changed || len(flag.bindings) == 0 || flag.hasConfigBinding() != withConfig {
+		if flag.source == SourceFlag || len(flag.bindings) == 0 || flag.hasConfigBinding() != withConfig {
 			continue
 		}
 		if err := flag.resolve(); err != nil {
@@ -281,8 +291,8 @@ func deref(value any) (any, bool) {
 	}
 }
 
-// setBound stores a bound value in the flag without marking it Changed, so
-// that Changed keeps meaning "set on the command line". Like the flag's first
+// setBound stores a bound value in the flag. The caller records the binding
+// as the flag's source. Like the flag's first
 // occurrence on the command line, it replaces a default list or map.
 func (f *Flag) setBound(value any) error {
 	if text, ok := codec.Text(value); ok {
