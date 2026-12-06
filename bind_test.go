@@ -331,7 +331,7 @@ func TestBindEnvEmptyIsAParsedValue(t *testing.T) {
 
 // compareEmpty reads the same empty value from the environment and from the
 // command line: the two must come out the same, error or not.
-func compareEmpty[T any](t *testing.T, name string, def T, newVar func(fs *flag.FlagSet, dst *T) *flag.Flag, arg string) {
+func compareEmpty[T any](t *testing.T, name string, newVar func(fs *flag.FlagSet, dst *T) *flag.Flag, arg string) {
 	t.Run(name, func(t *testing.T) {
 		envSet := newBindSet(t, map[string]string{"GPTEST_EMPTY": ""})
 		var fromEnv T
@@ -354,22 +354,22 @@ func compareEmpty[T any](t *testing.T, name string, def T, newVar func(fs *flag.
 
 // An empty environment variable is parsed as an empty argument is.
 func TestBindEnvEmptyMatchesAnEmptyArgument(t *testing.T) {
-	compareEmpty(t, "bool", true, func(fs *flag.FlagSet, dst *bool) *flag.Flag {
+	compareEmpty(t, "bool", func(fs *flag.FlagSet, dst *bool) *flag.Flag {
 		return fs.NewVar(dst, "value", true, "")
 	}, "--value=")
-	compareEmpty(t, "int", 7, func(fs *flag.FlagSet, dst *int) *flag.Flag {
+	compareEmpty(t, "int", func(fs *flag.FlagSet, dst *int) *flag.Flag {
 		return fs.NewVar(dst, "value", 7, "")
 	}, "--value=")
-	compareEmpty(t, "string", "def", func(fs *flag.FlagSet, dst *string) *flag.Flag {
+	compareEmpty(t, "string", func(fs *flag.FlagSet, dst *string) *flag.Flag {
 		return fs.NewVar(dst, "value", "def", "")
 	}, "--value=")
-	compareEmpty(t, "string slice", []string{"d"}, func(fs *flag.FlagSet, dst *[]string) *flag.Flag {
+	compareEmpty(t, "string slice", func(fs *flag.FlagSet, dst *[]string) *flag.Flag {
 		return fs.NewVar(dst, "value", []string{"d"}, "")
 	}, "--value=")
-	compareEmpty(t, "int slice", []int{9}, func(fs *flag.FlagSet, dst *[]int) *flag.Flag {
+	compareEmpty(t, "int slice", func(fs *flag.FlagSet, dst *[]int) *flag.Flag {
 		return fs.NewVar(dst, "value", []int{9}, "")
 	}, "--value=")
-	compareEmpty(t, "map", map[string]int{"a": 1}, func(fs *flag.FlagSet, dst *map[string]int) *flag.Flag {
+	compareEmpty(t, "map", func(fs *flag.FlagSet, dst *map[string]int) *flag.Flag {
 		return fs.NewVar(dst, "value", map[string]int{"a": 1}, "")
 	}, "--value=")
 }
